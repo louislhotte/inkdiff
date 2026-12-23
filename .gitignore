@@ -1,0 +1,46 @@
+# Rust
+/target/
+**/*.rs.bk
+*.pdb
+
+# WebAssembly / wasm-pack
+/pkg/
+/wasm-pack.log
+
+# JS tooling (demos, tests, bindings)
+node_modules/
+dist/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
+
+# AI agents / assistants (local state)
+.claude/
+.agents/
+.cursor/
+.aider*
+CLAUDE.local.md
+
+# Editors / IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Coverage / profiling
+*.profraw
+*.profdata
+lcov.info
+coverage/
