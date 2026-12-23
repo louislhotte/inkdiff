@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Enforce Conventional Commits: <type>(<scope>)!: <subject>
+# https://www.conventionalcommits.org
+msg_file="$1"
+first_line="$(head -n1 "$msg_file")"
+
+# Let git's own generated messages through.
+if [[ "$first_line" =~ ^(Merge|Revert|fixup!|squash!|amend!) ]]; then exit 0; fi
+
+types='feat|fix|chore|perf|refactor|docs|test|build|ci|style|revert'
+if ! [[ "$first_line" =~ ^($types)(\([a-z0-9._/-]+\))?!?:\ .+ ]]; then
+  echo "commit-msg: subject must follow Conventional Commits, e.g." >&2
+  echo "  feat(diff): add word-level diffing" >&2
+  echo "  fix: handle empty input" >&2
+  echo "Allowed types: ${types//|/, }" >&2
+  echo "Got: $first_line" >&2
+  exit 1
+fi
+if (( ${#first_line} > 72 )); then
+  echo "commit-msg: subject is ${#first_line} chars; keep it <= 72." >&2
+  exit 1
+fi
