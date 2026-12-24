@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 
 use crate::cleanup::{coincidental_equalities, spans};
-use crate::myers::{self, Op};
+use crate::myers::{self, Op, Searched};
 
 /// What a text is cut into.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,12 +74,14 @@ fn blocks_within(old: &str, new: &str, unit: Unit, work_for: fn(usize) -> usize)
 
     // The tokens to keep, as their positions in the old and the new text.
     let mut kept: Vec<(usize, usize)> = Vec::new();
-    if keep_common(&old, &new, &old_shared, &new_shared, work_for, &mut kept).is_err() {
+    if keep_common(&old, &new, &old_shared, &new_shared, work_for, &mut kept) != Ok(Searched::All) {
         // Too much to compare in one go. Tokens that occur once in each text
         // can be paired up without a search: hold on to those that come in
         // the same order in both, and compare what lies between them.
         let anchors = anchors(&old, &new, &old_shared, &new_shared, ids.len());
         if !anchors.is_empty() {
+            // This replaces whatever the search of the whole did find.
+            kept.clear();
             let (mut old_from, mut new_from) = (0, 0);
             let end = (old_shared.len(), new_shared.len());
             for (old_anchor, new_anchor) in anchors.into_iter().chain([end]) {
@@ -87,7 +89,8 @@ fn blocks_within(old: &str, new: &str, unit: Unit, work_for: fn(usize) -> usize)
                     &old_shared[old_from..old_anchor],
                     &new_shared[new_from..new_anchor],
                 );
-                // A stretch that is still too much is left as replaced.
+                // A stretch that is still too much is left as replaced, in
+                // part or as a whole.
                 let _ = keep_common(&old, &new, between.0, between.1, work_for, &mut kept);
                 if (old_anchor, new_anchor) != end {
                     kept.push((old_shared[old_anchor], new_shared[new_anchor]));
@@ -157,8 +160,9 @@ fn blocks_within(old: &str, new: &str, unit: Unit, work_for: fn(usize) -> usize)
 /// positions keeps, as pairs of positions in the old and the new text.
 ///
 /// The search may do the work that `work_for` gives for the number of tokens.
-/// If it runs out part of the way, the tokens it did not get to are not kept;
-/// if it does before finding anything, that is an error.
+/// If it runs out part of the way, the tokens it did not get to are not kept,
+/// which the result says; if it does before finding anything, that is an
+/// error.
 fn keep_common(
     old: &Tokens,
     new: &Tokens,
@@ -166,7 +170,7 @@ fn keep_common(
     new_positions: &[usize],
     work_for: fn(usize) -> usize,
     kept: &mut Vec<(usize, usize)>,
-) -> Result<(), myers::TooFar> {
+) -> Result<Searched, myers::TooFar> {
     let (old_ids, new_ids) = (old.ids_at(old_positions), new.ids_at(new_positions));
     let work = work_for(old_ids.len() + new_ids.len());
     let (mut old_at, mut new_at) = (0, 0);
@@ -587,6 +591,22 @@ mod tests {
         assert_eq!(searched, Err(myers::TooFar));
         // ...and the result is the same, found between the anchors.
         assert_eq!(blocks_within(&old, &new, Words, little), by_row);
+
+        // With work for the first search but not for those after it, only
+        // part of the rows is compared...
+        let some = |_| 2_000;
+        let mut kept = Vec::new();
+        let searched = keep_common(
+            &old_tokens,
+            &new_tokens,
+            &all(&old_tokens),
+            &all(&new_tokens),
+            some,
+            &mut kept,
+        );
+        assert_eq!(searched, Ok(Searched::Part));
+        // ...and again the anchors give the same result as unlimited work.
+        assert_eq!(blocks_within(&old, &new, Words, some), by_row);
     }
 
     #[test]
