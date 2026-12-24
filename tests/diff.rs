@@ -193,3 +193,44 @@ fn shuffled_lines(rng: &mut Rng, lines: usize) -> String {
         .map(|_| format!("this is line number {} of the set\n", rng.below(200)))
         .collect()
 }
+
+#[test]
+fn chars_that_share_bytes_are_changed_as_a_whole() {
+    // 'é' and 'è' share their first byte, '😀' and '😁' their first three,
+    // '€' and 'Ƭ' their last.
+    assert_eq!(
+        diff("café", "cafè"),
+        [Diff::Equal("caf"), Diff::Delete("é"), Diff::Insert("è")]
+    );
+    assert_eq!(
+        diff("a😀b", "a😁b"),
+        [
+            Diff::Equal("a"),
+            Diff::Delete("😀"),
+            Diff::Insert("😁"),
+            Diff::Equal("b")
+        ],
+    );
+    assert_eq!(
+        diff("1€2", "1Ƭ2"),
+        [
+            Diff::Equal("1"),
+            Diff::Delete("€"),
+            Diff::Insert("Ƭ"),
+            Diff::Equal("2")
+        ],
+    );
+    // Several in a row, between text that is kept.
+    assert_eq!(
+        diff("x éé and so èè z", "x èè and so éé z"),
+        [
+            Diff::Equal("x "),
+            Diff::Delete("éé"),
+            Diff::Insert("èè"),
+            Diff::Equal(" and so "),
+            Diff::Delete("èè"),
+            Diff::Insert("éé"),
+            Diff::Equal(" z"),
+        ],
+    );
+}
