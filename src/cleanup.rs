@@ -149,10 +149,44 @@ pub(crate) fn semantic(edits: &mut Vec<Edit>, old: &str, new: &str) {
 /// Replaces each equality that is no longer than the changes before and after
 /// it by a deletion and an insertion of its text. Returns whether any was.
 fn eliminate_coincidental_equalities(edits: &mut Vec<Edit>) -> bool {
-    // An eliminated equality stays in place, flagged, and from then on counts
-    // as a deletion and an insertion of its length.
-    let mut eliminated = vec![false; edits.len()];
-    // The equalities that may still be eliminated, by index.
+    let spans: Vec<Span> = edits
+        .iter()
+        .map(|edit| Span {
+            equal: edit.op == Op::Equal,
+            old: if edit.op == Op::Insert { 0 } else { edit.len },
+            new: if edit.op == Op::Delete { 0 } else { edit.len },
+        })
+        .collect();
+    let coincidental = coincidental_equalities(&spans);
+    if !coincidental.contains(&true) {
+        return false;
+    }
+    let mut builder = Builder::default();
+    for (edit, &coincidental) in edits.iter().zip(&coincidental) {
+        if coincidental {
+            builder.push(Op::Delete, edit.len);
+            builder.push(Op::Insert, edit.len);
+        } else {
+            builder.push(edit.op, edit.len);
+        }
+    }
+    *edits = builder.finish();
+    true
+}
+
+/// A stretch of a diff: an equality or a change, with the bytes of the old and
+/// of the new text it covers.
+pub(crate) struct Span {
+    pub(crate) equal: bool,
+    pub(crate) old: usize,
+    pub(crate) new: usize,
+}
+
+/// Flags each equality that is no longer than the changes before and after it,
+/// counting an equality already flagged as part of the change around it.
+pub(crate) fn coincidental_equalities(spans: &[Span]) -> Vec<bool> {
+    let mut coincidental = vec![false; spans.len()];
+    // The equalities that may still be flagged, by index.
     let mut candidates: Vec<usize> = Vec::new();
     // The length of the latest equality, and the bytes inserted and deleted
     // before it and after it.
@@ -161,29 +195,25 @@ fn eliminate_coincidental_equalities(edits: &mut Vec<Edit>) -> bool {
     let (mut inserted_after, mut deleted_after) = (0, 0);
 
     let mut i = 0;
-    while i < edits.len() {
-        let Edit { op, len } = edits[i];
+    while i < spans.len() {
+        let span = &spans[i];
         i += 1;
-        if op == Op::Equal && !eliminated[i - 1] {
+        if span.equal && !coincidental[i - 1] {
             candidates.push(i - 1);
             (inserted_before, deleted_before) = (inserted_after, deleted_after);
             (inserted_after, deleted_after) = (0, 0);
-            equality = Some(len);
+            equality = Some(span.old);
             continue;
         }
-        if op != Op::Delete {
-            inserted_after += len;
-        }
-        if op != Op::Insert {
-            deleted_after += len;
-        }
+        inserted_after += span.new;
+        deleted_after += span.old;
         if equality.is_some_and(|len| {
             len <= inserted_before.max(deleted_before) && len <= inserted_after.max(deleted_after)
         }) {
             let index = candidates
                 .pop()
                 .expect("the latest equality is a candidate");
-            eliminated[index] = true;
+            coincidental[index] = true;
             // The equality before that one now borders a larger change, so
             // look at it again: resume after the one before it.
             candidates.pop();
@@ -193,21 +223,7 @@ fn eliminate_coincidental_equalities(edits: &mut Vec<Edit>) -> bool {
             (inserted_after, deleted_after) = (0, 0);
         }
     }
-
-    if !eliminated.contains(&true) {
-        return false;
-    }
-    let mut builder = Builder::default();
-    for (edit, &eliminated) in edits.iter().zip(&eliminated) {
-        if eliminated {
-            builder.push(Op::Delete, edit.len);
-            builder.push(Op::Insert, edit.len);
-        } else {
-            builder.push(edit.op, edit.len);
-        }
-    }
-    *edits = builder.finish();
-    true
+    coincidental
 }
 
 /// Slides each edit that sits alone between two equalities to the position

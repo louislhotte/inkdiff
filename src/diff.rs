@@ -1,5 +1,6 @@
 use crate::cleanup;
-use crate::myers::{self, Op};
+use crate::lines;
+use crate::myers::{self, Op, TooFar};
 use crate::script::{Builder, Edit};
 
 /// One edit in a diff: a run of text that is kept, removed or added.
@@ -22,10 +23,15 @@ pub enum Diff<'a> {
 /// and `Insert` edits give back `new`. No edit is empty, edits never split a
 /// `char`, and no two consecutive edits are of the same kind.
 ///
-/// This starts from the minimal diff of [`diff_minimal`] and tidies it as
-/// diff-match-patch's semantic cleanup does: short matches between two larger
-/// changes are dropped in favour of one change, and edits are moved onto word
-/// and line boundaries where that loses nothing.
+/// This starts from a shortest diff and tidies it as diff-match-patch's
+/// semantic cleanup does: short matches between two larger changes are dropped
+/// in favour of one change, and edits are moved onto word and line boundaries
+/// where that loses nothing.
+///
+/// When the texts differ in many places, whole lines are compared first and
+/// only the lines that changed are compared char by char. That keeps large
+/// rewrites fast, at the price of a starting diff that can be slightly longer
+/// than the one [`diff_minimal`] finds.
 ///
 /// ```
 /// use inkdiff::{Diff, diff, diff_minimal};
@@ -47,7 +53,7 @@ pub enum Diff<'a> {
 /// assert_eq!(diff("mouse", "sofas"), [Diff::Delete("mouse"), Diff::Insert("sofas")]);
 /// ```
 pub fn diff<'a>(old: &'a str, new: &'a str) -> Vec<Diff<'a>> {
-    let mut edits = minimal_script(old, new);
+    let mut edits = script(old, new, Search::Fast);
     cleanup::semantic(&mut edits, old, new);
     with_text(&edits, old, new)
 }
@@ -56,47 +62,100 @@ pub fn diff<'a>(old: &'a str, new: &'a str) -> Vec<Diff<'a>> {
 ///
 /// The edits have the same properties as those of [`diff`], and no other diff
 /// deletes and inserts fewer `char`s in total.
+///
+/// The time this takes grows with the size of the inputs multiplied by the
+/// number of chars that differ, so it is slow on large texts with little in
+/// common. [`diff`] does not have that problem.
 pub fn diff_minimal<'a>(old: &'a str, new: &'a str) -> Vec<Diff<'a>> {
-    with_text(&minimal_script(old, new), old, new)
+    with_text(&script(old, new, Search::Exact), old, new)
 }
 
-fn minimal_script(old: &str, new: &str) -> Vec<Edit> {
+/// How hard to look for the shortest diff.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Search {
+    /// Find a shortest diff, whatever it costs.
+    Exact,
+    /// Fall back to comparing whole lines first when the texts are too
+    /// different for an exact search to be quick.
+    Fast,
+}
+
+fn script(old: &str, new: &str, search: Search) -> Vec<Edit> {
     let mut builder = Builder::default();
-    let (head, old_middle, new_middle) = split_common_prefix(old, new);
-    let (old_middle, new_middle, tail) = split_common_suffix(old_middle, new_middle);
-
-    builder.push(Op::Equal, head.len());
-    if old_middle.is_ascii() && new_middle.is_ascii() {
-        // One byte per char: diff the bytes directly.
-        myers::diff(
-            old_middle.as_bytes(),
-            new_middle.as_bytes(),
-            &mut |op, len| builder.push(op, len),
-        );
-    } else {
-        let old: Vec<char> = old_middle.chars().collect();
-        let new: Vec<char> = new_middle.chars().collect();
-        let (mut old_at, mut new_at) = (0, 0);
-        myers::diff(&old, &new, &mut |op, len| {
-            // Turn the run's length in chars into a length in bytes.
-            let chars = match op {
-                Op::Equal | Op::Delete => &old[old_at..old_at + len],
-                Op::Insert => &new[new_at..new_at + len],
-            };
-            if op != Op::Insert {
-                old_at += len;
-            }
-            if op != Op::Delete {
-                new_at += len;
-            }
-            builder.push(op, chars.iter().map(|c| c.len_utf8()).sum());
-        });
-    }
-    builder.push(Op::Equal, tail.len());
-
+    push_runs(old, new, search, &mut builder);
     let mut edits = builder.finish();
     cleanup::merge(&mut edits, old, new);
     edits
+}
+
+/// Pushes the runs of a diff of `old` and `new`.
+fn push_runs(old: &str, new: &str, search: Search, builder: &mut Builder) {
+    let (head, old, new) = split_common_prefix(old, new);
+    let (old, new, tail) = split_common_suffix(old, new);
+    builder.push(Op::Equal, head.len());
+
+    let max_d = match search {
+        Search::Exact => usize::MAX,
+        // An exact search costs about the square of the number of edits and
+        // comparing by lines about the length of the texts: allow the first
+        // while it is the cheaper one.
+        Search::Fast => (old.len() + new.len()).isqrt(),
+    };
+    if push_char_runs(old, new, max_d, builder).is_err() {
+        push_line_runs(old, new, builder);
+    }
+    builder.push(Op::Equal, tail.len());
+}
+
+/// Pushes the runs of a shortest diff of `old` and `new`, unless the search
+/// for it gives up: see [`myers::diff_within`].
+fn push_char_runs(old: &str, new: &str, max_d: usize, builder: &mut Builder) -> Result<(), TooFar> {
+    if old.is_ascii() && new.is_ascii() {
+        // One byte per char: diff the bytes directly.
+        return myers::diff_within(old.as_bytes(), new.as_bytes(), max_d, &mut |op, len| {
+            builder.push(op, len)
+        });
+    }
+    let old: Vec<char> = old.chars().collect();
+    let new: Vec<char> = new.chars().collect();
+    let (mut old_at, mut new_at) = (0, 0);
+    myers::diff_within(&old, &new, max_d, &mut |op, len| {
+        // Turn the run's length in chars into a length in bytes.
+        let chars = match op {
+            Op::Equal | Op::Delete => &old[old_at..old_at + len],
+            Op::Insert => &new[new_at..new_at + len],
+        };
+        if op != Op::Insert {
+            old_at += len;
+        }
+        if op != Op::Delete {
+            new_at += len;
+        }
+        builder.push(op, chars.iter().map(|c| c.len_utf8()).sum());
+    })
+}
+
+/// Pushes the runs of a diff of `old` and `new` found by comparing whole
+/// lines first, then the lines that changed char by char.
+fn push_line_runs(old: &str, new: &str, builder: &mut Builder) {
+    let (mut old_at, mut new_at) = (0, 0);
+    for block in lines::blocks(old, new) {
+        let old = &old[old_at..old_at + block.old];
+        let new = &new[new_at..new_at + block.new];
+        old_at += block.old;
+        new_at += block.new;
+        if !block.same {
+            // Some lines replaced by others: compare the two as a whole.
+            push_runs(old, new, Search::Exact, builder);
+        } else if old == new {
+            builder.push(Op::Equal, old.len());
+        } else {
+            // The same lines but for the whitespace around some of them.
+            for (old, new) in old.split_inclusive('\n').zip(new.split_inclusive('\n')) {
+                push_runs(old, new, Search::Exact, builder);
+            }
+        }
+    }
 }
 
 /// Pairs each run of a script with its text.
@@ -146,6 +205,75 @@ pub(crate) fn split_common_suffix<'a, 'b>(a: &'a str, b: &'b str) -> (&'a str, &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The bytes a script deletes and inserts.
+    fn edit_bytes(edits: &[Edit]) -> usize {
+        edits
+            .iter()
+            .filter(|edit| edit.op != Op::Equal)
+            .map(|edit| edit.len)
+            .sum()
+    }
+
+    // The line mode cases of diff-match-patch's testDiffMain.
+
+    #[test]
+    fn fast_search_matches_exact_search_on_simple_texts() {
+        let old = "1234567890\n".repeat(13);
+        let new = "abcdefghij\n".repeat(13);
+        assert_eq!(
+            script(&old, &new, Search::Fast),
+            script(&old, &new, Search::Exact)
+        );
+
+        // No line feeds at all.
+        let old = "1234567890".repeat(13);
+        let new = "abcdefghij".repeat(13);
+        assert_eq!(
+            script(&old, &new, Search::Fast),
+            script(&old, &new, Search::Exact)
+        );
+    }
+
+    #[test]
+    fn fast_search_rebuilds_overlapping_lines() {
+        let old = "1234567890\n".repeat(13);
+        let new = "abcdefghij\n1234567890\n1234567890\n1234567890\n".repeat(3) + "abcdefghij\n";
+        let (mut rebuilt_old, mut rebuilt_new) = (String::new(), String::new());
+        for edit in with_text(&script(&old, &new, Search::Fast), &old, &new) {
+            match edit {
+                Diff::Equal(text) => {
+                    rebuilt_old += text;
+                    rebuilt_new += text;
+                }
+                Diff::Delete(text) => rebuilt_old += text,
+                Diff::Insert(text) => rebuilt_new += text,
+            }
+        }
+        assert_eq!((rebuilt_old, rebuilt_new), (old, new));
+    }
+
+    #[test]
+    fn fast_search_lines_up_reindented_text() {
+        // Every line changes, most only by their indentation: comparing whole
+        // lines byte for byte would find nothing to hold on to.
+        let body: String = (0..120)
+            .map(|i| format!("let value_{i} = compute({i}) + offset;\n"))
+            .collect();
+        let old = format!("impl Thing {{\n{}}}\n", body.replace("let", "        let"));
+        let new = body.replace("let", "    let").replace("offset", "base") + "// moved out\n";
+
+        let exact = script(&old, &new, Search::Exact);
+        let limit = (old.len() + new.len()).isqrt();
+        assert!(
+            exact.len() > 4 * limit,
+            "too few edits for the fast search to give up on chars"
+        );
+        assert_eq!(
+            edit_bytes(&script(&old, &new, Search::Fast)),
+            edit_bytes(&exact)
+        );
+    }
 
     #[test]
     fn common_prefix() {

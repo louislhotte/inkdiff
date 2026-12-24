@@ -17,8 +17,25 @@ pub(crate) enum Op {
 /// `new`, in order. Run lengths count symbols and are never zero. A change
 /// may come as several runs, with deletions and insertions in either order.
 pub(crate) fn diff<T: Eq>(old: &[T], new: &[T], emit: &mut impl FnMut(Op, usize)) {
+    let unlimited = diff_within(old, new, usize::MAX, emit);
+    debug_assert_eq!(unlimited, Ok(()));
+}
+
+/// The search was abandoned because the inputs are too different.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct TooFar;
+
+/// Like [`diff`], but gives up, having emitted nothing, if the forward and
+/// reverse paths of the first search have not met after `max_d` edits each.
+/// That is roughly when a shortest script has more than `2 * max_d` edits.
+pub(crate) fn diff_within<T: Eq>(
+    old: &[T],
+    new: &[T],
+    max_d: usize,
+    emit: &mut impl FnMut(Op, usize),
+) -> Result<(), TooFar> {
     let mut frontiers = Frontiers::new(old.len() + new.len());
-    recurse(old, new, &mut frontiers, emit);
+    recurse(old, new, &mut frontiers, max_d, emit)
 }
 
 /// The furthest point reached on each diagonal by the forward and the reverse
@@ -44,24 +61,26 @@ fn recurse<T: Eq>(
     old: &[T],
     new: &[T],
     frontiers: &mut Frontiers,
+    max_d: usize,
     emit: &mut impl FnMut(Op, usize),
-) {
+) -> Result<(), TooFar> {
     let prefix = common_prefix_len(old, new);
     let (old, new) = (&old[prefix..], &new[prefix..]);
     let suffix = common_suffix_len(old, new);
     let (old, new) = (&old[..old.len() - suffix], &new[..new.len() - suffix]);
 
+    // Search before emitting anything, so that giving up emits nothing.
+    let inside = find_inside(old, new);
+    let split = if old.len() <= 1 || new.len() <= 1 || inside.is_some() {
+        None
+    } else {
+        bisect(old, new, frontiers, max_d)?
+    };
+
     if prefix > 0 {
         emit(Op::Equal, prefix);
     }
-    if old.is_empty() || new.is_empty() {
-        if !old.is_empty() {
-            emit(Op::Delete, old.len());
-        }
-        if !new.is_empty() {
-            emit(Op::Insert, new.len());
-        }
-    } else if let Some((at, extra)) = find_inside(old, new) {
+    if let Some((at, extra)) = inside {
         // One input is inside the other: only the text around it changed.
         let (long, short) = if extra == Op::Delete {
             (old, new)
@@ -76,21 +95,24 @@ fn recurse<T: Eq>(
         if after > 0 {
             emit(extra, after);
         }
-    } else if old.len() == 1 || new.len() == 1 {
-        // A single symbol that is not in the other input.
-        emit(Op::Delete, old.len());
-        emit(Op::Insert, new.len());
-    } else if let Some((x, y)) = bisect(old, new, frontiers) {
-        recurse(&old[..x], &new[..y], frontiers, emit);
-        recurse(&old[x..], &new[y..], frontiers, emit);
+    } else if let Some((x, y)) = split {
+        // The halves need at most half the edits each: no limit for them.
+        recurse(&old[..x], &new[..y], frontiers, usize::MAX, emit)?;
+        recurse(&old[x..], &new[y..], frontiers, usize::MAX, emit)?;
     } else {
-        // Nothing in common.
-        emit(Op::Delete, old.len());
-        emit(Op::Insert, new.len());
+        // An empty input, a single symbol that is not in the other input, or
+        // nothing in common.
+        if !old.is_empty() {
+            emit(Op::Delete, old.len());
+        }
+        if !new.is_empty() {
+            emit(Op::Insert, new.len());
+        }
     }
     if suffix > 0 {
         emit(Op::Equal, suffix);
     }
+    Ok(())
 }
 
 /// Looks for the shorter input inside the longer one. Returns where it starts
@@ -128,10 +150,16 @@ fn find<T: Eq>(haystack: &[T], needle: &[T]) -> Option<usize> {
 
 /// Finds a point `(x, y)` on a shortest edit path from `(0, 0)` to
 /// `(old.len(), new.len())`, so that the path can be split there. Returns
-/// `None` when the inputs have nothing in common.
+/// `None` when the inputs have nothing in common, and `TooFar` when the two
+/// searches have not met after `limit` edits each.
 ///
 /// Both inputs must be non-empty and share no prefix or suffix.
-fn bisect<T: Eq>(old: &[T], new: &[T], frontiers: &mut Frontiers) -> Option<(usize, usize)> {
+fn bisect<T: Eq>(
+    old: &[T],
+    new: &[T],
+    frontiers: &mut Frontiers,
+    limit: usize,
+) -> Result<Option<(usize, usize)>, TooFar> {
     let n = old.len() as isize;
     let m = new.len() as isize;
     let max_d = (n + m + 1) / 2;
@@ -160,6 +188,9 @@ fn bisect<T: Eq>(old: &[T], new: &[T], frontiers: &mut Frontiers) -> Option<(usi
     let (mut k1_start, mut k1_end, mut k2_start, mut k2_end) = (0, 0, 0, 0);
 
     for d in 0..max_d {
+        if d as usize > limit {
+            return Err(TooFar);
+        }
         if d > 0 {
             for frontier in [&mut *forward, &mut *reverse] {
                 frontier[at(-d - 1)] = -1;
@@ -193,7 +224,7 @@ fn bisect<T: Eq>(old: &[T], new: &[T], frontiers: &mut Frontiers) -> Option<(usi
                     // Mirror the reverse x onto the forward coordinates.
                     let x2 = n - reverse[at(k2)];
                     if x1 >= x2 {
-                        return Some((x1 as usize, y1 as usize));
+                        return Ok(Some((x1 as usize, y1 as usize)));
                     }
                 }
             }
@@ -229,14 +260,14 @@ fn bisect<T: Eq>(old: &[T], new: &[T], frontiers: &mut Frontiers) -> Option<(usi
                     let x1 = forward[at(k1)];
                     let y1 = x1 - k1;
                     if x1 >= n - x2 {
-                        return Some((x1 as usize, y1 as usize));
+                        return Ok(Some((x1 as usize, y1 as usize)));
                     }
                 }
             }
             k2 += 2;
         }
     }
-    None
+    Ok(None)
 }
 
 /// Symbols compared one by one before switching to whole chunks. Inside the
@@ -375,6 +406,20 @@ mod tests {
     fn a_single_symbol_not_in_the_other_input() {
         assert_eq!(script("x", "abc"), [(Op::Delete, 1), (Op::Insert, 3)]);
         assert_eq!(script("abc", "x"), [(Op::Delete, 3), (Op::Insert, 1)]);
+    }
+
+    #[test]
+    fn a_limited_search_gives_up_without_emitting() {
+        let (old, new) = (b"a1b2c3d4e5f6", b"a.b.c.d.e.f.");
+        let attempt = |max_d| {
+            let mut runs = Vec::new();
+            let result = diff_within(old, new, max_d, &mut |op, len| runs.push((op, len)));
+            (result, runs.len())
+        };
+        // Twelve edits: the two paths meet after six each.
+        assert_eq!(attempt(5), (Err(TooFar), 0));
+        assert_eq!(attempt(6).0, Ok(()));
+        assert_eq!(attempt(usize::MAX).1, attempt(6).1);
     }
 
     #[test]
