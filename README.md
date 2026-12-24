@@ -170,6 +170,22 @@ changed char.
   match is short. This only differs for chars outside the Basic Multilingual
   Plane, such as emoji, which count once and not twice.
 
+## Limits
+
+- Edits fall between `char`s, not between what a reader sees as characters.
+  An edit can separate a letter from a combining accent that follows it, or
+  fall inside an emoji made of several `char`s.
+- `diff` gives up on a passage when a search runs out of work and less than
+  one symbol in eight has matched so far. Unrelated texts are meant to end
+  that way; a large text of which a fifth has changed, spread evenly and with
+  no line or word left whole to hold on to, ends that way too and is reported
+  as replaced.
+- Large texts that are alike but differ in tens of thousands of places are
+  where `diff` is slowest: about 0.4 MB/s in the worst case measured (650 KB
+  of two-byte words with a space doubled after every tenth, 1.5 s).
+- The library builds for `wasm32-unknown-unknown`, but there are no
+  JavaScript bindings.
+
 ## Development
 
 ```sh
