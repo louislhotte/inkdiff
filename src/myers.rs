@@ -124,7 +124,8 @@ fn bisect<T: Eq>(old: &[T], new: &[T], frontiers: &mut Frontiers) -> Option<(usi
                 forward[at(k1 - 1)] + 1
             };
             let mut y1 = x1 - k1;
-            if (0..n).contains(&x1) && (0..m).contains(&y1) {
+            if (0..n).contains(&x1) && (0..m).contains(&y1) && old[x1 as usize] == new[y1 as usize]
+            {
                 let snake = common_prefix_len(&old[x1 as usize..], &new[y1 as usize..]) as isize;
                 x1 += snake;
                 y1 += snake;
@@ -156,7 +157,10 @@ fn bisect<T: Eq>(old: &[T], new: &[T], frontiers: &mut Frontiers) -> Option<(usi
                 reverse[at(k2 - 1)] + 1
             };
             let mut y2 = x2 - k2;
-            if (0..n).contains(&x2) && (0..m).contains(&y2) {
+            if (0..n).contains(&x2)
+                && (0..m).contains(&y2)
+                && old[(n - x2 - 1) as usize] == new[(m - y2 - 1) as usize]
+            {
                 let snake = common_suffix_len(&old[..(n - x2) as usize], &new[..(m - y2) as usize])
                     as isize;
                 x2 += snake;
@@ -183,12 +187,58 @@ fn bisect<T: Eq>(old: &[T], new: &[T], frontiers: &mut Frontiers) -> Option<(usi
     None
 }
 
-fn common_prefix_len<T: Eq>(a: &[T], b: &[T]) -> usize {
-    a.iter().zip(b).take_while(|(x, y)| x == y).count()
+/// Symbols compared one by one before switching to whole chunks. Inside the
+/// search most snakes are shorter than this.
+const SCALAR_RUN: usize = 8;
+
+/// Chunk sizes for comparing long runs, coarse then fine. Slices of byte-like
+/// symbols compare with a single `memcmp`.
+const CHUNKS: [usize; 2] = [256, 16];
+
+/// The number of symbols in the longest prefix shared by `a` and `b`.
+pub(crate) fn common_prefix_len<T: Eq>(a: &[T], b: &[T]) -> usize {
+    let mut len = a
+        .iter()
+        .zip(b)
+        .take(SCALAR_RUN)
+        .take_while(|(x, y)| x == y)
+        .count();
+    if len < SCALAR_RUN {
+        return len;
+    }
+    for chunk in CHUNKS {
+        let (a, b) = (a[len..].chunks_exact(chunk), b[len..].chunks_exact(chunk));
+        len += chunk * a.zip(b).take_while(|(x, y)| x == y).count();
+    }
+    len + a[len..]
+        .iter()
+        .zip(&b[len..])
+        .take_while(|(x, y)| x == y)
+        .count()
 }
 
-fn common_suffix_len<T: Eq>(a: &[T], b: &[T]) -> usize {
-    a.iter()
+/// The number of symbols in the longest suffix shared by `a` and `b`.
+pub(crate) fn common_suffix_len<T: Eq>(a: &[T], b: &[T]) -> usize {
+    let mut len = a
+        .iter()
+        .rev()
+        .zip(b.iter().rev())
+        .take(SCALAR_RUN)
+        .take_while(|(x, y)| x == y)
+        .count();
+    if len < SCALAR_RUN {
+        return len;
+    }
+    for chunk in CHUNKS {
+        let (a, b) = (
+            a[..a.len() - len].rchunks_exact(chunk),
+            b[..b.len() - len].rchunks_exact(chunk),
+        );
+        len += chunk * a.zip(b).take_while(|(x, y)| x == y).count();
+    }
+    let (a, b) = (&a[..a.len() - len], &b[..b.len() - len]);
+    len + a
+        .iter()
         .rev()
         .zip(b.iter().rev())
         .take_while(|(x, y)| x == y)
@@ -205,6 +255,23 @@ mod tests {
             runs.push((op, len))
         });
         runs
+    }
+
+    #[test]
+    fn common_prefix_and_suffix_lengths_at_every_chunk_boundary() {
+        // A difference at each position of a text longer than the largest chunk.
+        let a: Vec<u8> = (0..700).map(|i| (i % 251) as u8).collect();
+        for at in 0..a.len() {
+            let mut b = a.clone();
+            b[at] ^= 1;
+            assert_eq!(common_prefix_len(&a, &b), at);
+            assert_eq!(common_suffix_len(&a, &b), a.len() - at - 1);
+            // Inputs of different lengths: one ends where the other goes on.
+            assert_eq!(common_prefix_len(&a[..at], &a), at);
+            assert_eq!(common_suffix_len(&a[at..], &a), a.len() - at);
+        }
+        assert_eq!(common_prefix_len(&a, &a), a.len());
+        assert_eq!(common_suffix_len(&a, &a), a.len());
     }
 
     #[test]
