@@ -57,6 +57,26 @@ const ENGINES: [(&str, Engine); 7] = [
     ("dmp-rs (no line mode)", dmp_exact_size),
 ];
 
+/// Panics unless `edits` turn `old` into `new`: a diff that does not is not
+/// worth timing.
+fn assert_rebuilds(edits: &[inkdiff::Diff], old: &str, new: &str) {
+    let (mut rebuilt_old, mut rebuilt_new) = (String::new(), String::new());
+    for edit in edits {
+        match edit {
+            inkdiff::Diff::Equal(text) => {
+                rebuilt_old += text;
+                rebuilt_new += text;
+            }
+            inkdiff::Diff::Delete(text) => rebuilt_old += text,
+            inkdiff::Diff::Insert(text) => rebuilt_new += text,
+        }
+    }
+    assert!(
+        rebuilt_old == old && rebuilt_new == new,
+        "inkdiff returned a wrong diff"
+    );
+}
+
 fn inkdiff_size(edits: &[inkdiff::Diff]) -> Size {
     Size::of(edits.iter().filter_map(|edit| match edit {
         inkdiff::Diff::Equal(_) => None,
@@ -188,6 +208,10 @@ fn main() {
         pairs.len(),
         bytes as f64 / 1e6
     );
+    for (old, new) in &pairs {
+        assert_rebuilds(&inkdiff::diff(old, new), old, new);
+        assert_rebuilds(&inkdiff::diff_minimal(old, new), old, new);
+    }
     println!(
         "{:<26} {:>12} {:>9} {:>11} {:>7}",
         "engine", "median MB/s", "total s", "edit bytes", "edits"
