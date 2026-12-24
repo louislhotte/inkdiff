@@ -1,7 +1,9 @@
 //! Compares inkdiff with other Rust diff crates on a corpus of real revisions.
 //!
 //! Fetch the corpus once with `benches/corpus/fetch.sh`, then run
-//! `cargo bench --bench corpus`. For every engine this reports:
+//! `cargo bench --bench corpus`. For the second corpus, which nothing was
+//! tuned on, pass its name to both: `fetch.sh holdout` and
+//! `cargo bench --bench corpus -- holdout`. For every engine this reports:
 //!
 //! - median throughput: the median, over all old -> new pairs, of the bytes of
 //!   input (old plus new) processed per second;
@@ -200,7 +202,12 @@ fn time(engine: Engine, old: &str, new: &str) -> (Duration, Size) {
 }
 
 fn main() {
-    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/corpus");
+    // The corpus is named by the first argument that is not a flag of cargo's.
+    let directory = match std::env::args().skip(1).find(|arg| !arg.starts_with('-')) {
+        Some(name) => format!("target/corpus-{name}"),
+        None => "target/corpus".to_string(),
+    };
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join(directory);
     let pairs = load_pairs(&corpus);
     let bytes: usize = pairs.iter().map(|(old, new)| old.len() + new.len()).sum();
     println!(

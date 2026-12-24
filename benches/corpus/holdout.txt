@@ -1,0 +1,16 @@
+# A second corpus, kept apart from manifest.txt: nothing in inkdiff was tuned
+# on it. It adds TypeScript and non-ASCII prose (French and Chinese) to the
+# kinds of text in the first. Same format, same 26 revisions per file.
+# Fetch with `fetch.sh holdout`, run with `cargo bench --bench corpus -- holdout`.
+https://github.com/psf/requests 76dfda3dbbe33933fa68700320ad889a3b97aa6a HISTORY.md
+https://github.com/psf/requests 76dfda3dbbe33933fa68700320ad889a3b97aa6a docs/user/quickstart.rst
+https://github.com/tokio-rs/tokio 1aa0232aa3d476e65c2de473a59912fdce2a6b83 tokio/CHANGELOG.md
+https://github.com/tokio-rs/tokio 1aa0232aa3d476e65c2de473a59912fdce2a6b83 tokio/src/runtime/builder.rs
+https://github.com/tokio-rs/tokio 1aa0232aa3d476e65c2de473a59912fdce2a6b83 tokio/src/sync/mpsc/chan.rs
+https://github.com/vuejs/core cb2be66e95121a26a3ed27eda0810cd397b95ac5 packages/reactivity/src/effect.ts
+https://github.com/vuejs/core cb2be66e95121a26a3ed27eda0810cd397b95ac5 packages/runtime-core/src/renderer.ts
+https://github.com/progit/progit2-zh 09db867f3ff66ffc16484d202c7a7546ef69183a book/02-git-basics/sections/recording-changes.asc
+https://github.com/progit/progit2-zh 09db867f3ff66ffc16484d202c7a7546ef69183a book/03-git-branching/sections/basic-branching-and-merging.asc
+https://github.com/progit/progit2-zh 09db867f3ff66ffc16484d202c7a7546ef69183a book/07-git-tools/sections/reset.asc
+https://github.com/progit/progit2-fr cc9be1ce5a6d52a6652fcf835be315377e2adabc book/02-git-basics/sections/recording-changes.asc
+https://github.com/progit/progit2-fr cc9be1ce5a6d52a6652fcf835be315377e2adabc book/07-git-tools/sections/reset.asc
