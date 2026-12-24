@@ -20,7 +20,7 @@ pub(crate) enum Unit {
     /// differ only by the whitespace around them.
     Lines,
     /// Runs of letters, digits and `_`; runs of whitespace; and every other
-    /// char on its own.
+    /// char on its own, including each char of Chinese and Japanese text.
     Words,
 }
 
@@ -201,15 +201,15 @@ impl Tokens {
                 }
             }
             Unit::Words => {
-                let bytes = text.as_bytes();
                 let mut start = 0;
-                while start < bytes.len() {
-                    let kind = ByteKind::of(bytes[start]);
-                    let mut end = start + 1;
-                    while kind != ByteKind::Other
-                        && bytes.get(end).is_some_and(|&b| ByteKind::of(b) == kind)
-                    {
-                        end += 1;
+                while start < text.len() {
+                    let (kind, mut end) = CharKind::at(text, start);
+                    while kind != CharKind::Other && end < text.len() {
+                        let (next, after) = CharKind::at(text, end);
+                        if next != kind {
+                            break;
+                        }
+                        end = after;
                     }
                     add(end, &text[start..end]);
                     start = end;
@@ -220,28 +220,52 @@ impl Tokens {
     }
 }
 
-/// What a byte is to a word.
+/// What a char is to a word.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ByteKind {
-    /// Part of a word: an ASCII letter or digit, `_`, or any byte of a
-    /// non-ASCII char. Keeping those bytes together means a token never
-    /// starts or ends inside a char.
+enum CharKind {
+    /// Part of a word: a letter or digit of any script written with spaces
+    /// between words, or `_`.
     Word,
     Space,
-    /// Punctuation and the like.
+    /// A token of its own: punctuation, symbols, and the chars of scripts
+    /// written without spaces, where a char is about what a word is here.
     Other,
 }
 
-impl ByteKind {
-    fn of(byte: u8) -> ByteKind {
-        if byte.is_ascii_alphanumeric() || byte == b'_' || !byte.is_ascii() {
-            ByteKind::Word
-        } else if byte.is_ascii_whitespace() {
-            ByteKind::Space
-        } else {
-            ByteKind::Other
+impl CharKind {
+    /// The kind of the char that starts at byte `at` of `text`, and where the
+    /// char ends.
+    fn at(text: &str, at: usize) -> (CharKind, usize) {
+        let byte = text.as_bytes()[at];
+        if byte.is_ascii() {
+            let kind = if byte.is_ascii_alphanumeric() || byte == b'_' {
+                CharKind::Word
+            } else if byte.is_ascii_whitespace() {
+                CharKind::Space
+            } else {
+                CharKind::Other
+            };
+            return (kind, at + 1);
         }
+        let c = text[at..]
+            .chars()
+            .next()
+            .expect("`at` is before the end of `text`");
+        let kind = if c.is_whitespace() {
+            CharKind::Space
+        } else if c.is_alphanumeric() && !written_without_spaces(c) {
+            CharKind::Word
+        } else {
+            CharKind::Other
+        };
+        (kind, at + c.len_utf8())
     }
+}
+
+/// Whether `c` belongs to Chinese or Japanese writing, where words are not
+/// set apart by spaces: ideographs, kana and their fullwidth forms.
+fn written_without_spaces(c: char) -> bool {
+    matches!(u32::from(c), 0x2E80..=0x9FFF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF | 0x2_0000..=0x3_FFFF)
 }
 
 #[cfg(test)]
@@ -396,15 +420,45 @@ mod tests {
     }
 
     #[test]
-    fn words_never_end_inside_a_char() {
-        // 'é' and 'è' share their first byte, as do '€' and '‚'.
+    fn accented_letters_are_part_of_a_word() {
+        // 'é' and 'è' share their first byte: the word must not end there.
         assert_eq!(
             blocks("café noir", "cafè noir", Words),
             [replaced(5, 5), same(5, 5)]
         );
+    }
+
+    #[test]
+    fn punctuation_of_any_script_is_a_token_of_its_own() {
+        // The same word with and without curly quotes around it.
+        assert_eq!(
+            blocks("say “hello” now", "say hello now", Words),
+            [
+                same(4, 4),
+                replaced(3, 0),
+                same(5, 5),
+                replaced(3, 0),
+                same(4, 4),
+            ]
+        );
+        // '€' and '‚' share their first byte.
         assert_eq!(
             blocks("some€thing", "some‚thing", Words),
-            [replaced(12, 12)]
+            [same(4, 4), replaced(3, 3), same(5, 5)]
+        );
+    }
+
+    #[test]
+    fn chinese_and_japanese_chars_are_tokens_of_their_own() {
+        // Text written without spaces: one char changes, the rest is kept.
+        assert_eq!(
+            blocks("日本語のテキスト", "日本人のテキスト", Words),
+            [same(6, 6), replaced(3, 3), same(15, 15)]
+        );
+        // Korean is written with spaces, so a syllable is not a word.
+        assert_eq!(
+            blocks("한국어 텍스트", "한국인 텍스트", Words),
+            [replaced(9, 9), same(10, 10)]
         );
     }
 }
