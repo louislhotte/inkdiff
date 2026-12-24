@@ -44,26 +44,45 @@ pub(crate) fn diff_within<T: Eq>(
     work: &mut usize,
     emit: &mut impl FnMut(Op, usize),
 ) -> Result<(), TooFar> {
-    let mut frontiers = Frontiers::new(old.len() + new.len());
+    let mut frontiers = Frontiers::new();
     recurse(old, new, &mut frontiers, Some(max_d), work, emit)
 }
 
 /// The furthest point reached on each diagonal by the forward and the reverse
-/// search. Allocated once and shared by every sub-problem.
+/// search. Shared by every sub-problem, and grown as a search widens: a
+/// search that ends after few edits needs little room however long the
+/// inputs are.
 struct Frontiers {
+    /// Each holds diagonals `-radius..=radius`, diagonal 0 at index `radius`.
     forward: Vec<isize>,
     reverse: Vec<isize>,
+    radius: usize,
 }
 
 impl Frontiers {
-    /// Room for inputs whose lengths add up to `total`.
-    fn new(total: usize) -> Self {
-        // Diagonals -max_d - 1 ..= max_d + 1, where max_d = ceil(total / 2).
-        let len = total + 4;
+    fn new() -> Self {
+        let radius = 16;
         Frontiers {
-            forward: vec![0; len],
-            reverse: vec![0; len],
+            forward: vec![0; 2 * radius + 1],
+            reverse: vec![0; 2 * radius + 1],
+            radius,
         }
+    }
+
+    /// Makes room for diagonals `-radius..=radius`, keeping what is there.
+    fn widen(&mut self, radius: usize) {
+        if radius <= self.radius {
+            return;
+        }
+        // At least double, so that widening one diagonal at a time is cheap.
+        let radius = radius.max(2 * self.radius);
+        let shift = radius - self.radius;
+        for frontier in [&mut self.forward, &mut self.reverse] {
+            let mut wider = vec![0; 2 * radius + 1];
+            wider[shift..shift + frontier.len()].copy_from_slice(frontier);
+            *frontier = wider;
+        }
+        self.radius = radius;
     }
 }
 
@@ -181,19 +200,15 @@ fn bisect<T: Eq>(
     let n = old.len() as isize;
     let m = new.len() as isize;
     let max_d = (n + m + 1) / 2;
-    // Index of diagonal `k` (x - y for the forward search) in a frontier.
-    let at = |k: isize| (max_d + 1 + k) as usize;
-    let forward = &mut frontiers.forward;
-    let reverse = &mut frontiers.reverse;
 
     // A frontier holds -1 on diagonals the search has not reached. Earlier
     // sub-problems leave stale values behind, so the diagonals are reset as
     // the search widens instead of all at once: that keeps a search that
     // ends after few edits cheap however long the inputs are.
-    for frontier in [&mut *forward, &mut *reverse] {
-        frontier[at(-1)] = -1;
-        frontier[at(0)] = -1;
-        frontier[at(1)] = 0;
+    for frontier in [&mut frontiers.forward, &mut frontiers.reverse] {
+        frontier[frontiers.radius - 1] = -1;
+        frontier[frontiers.radius] = -1;
+        frontier[frontiers.radius + 1] = 0;
     }
 
     let delta = n - m;
@@ -218,6 +233,12 @@ fn bisect<T: Eq>(
             return Err(TooFar);
         };
         *work = left;
+        // This round reads diagonals -d - 1 to d + 1.
+        frontiers.widen(d as usize + 1);
+        let center = frontiers.radius as isize;
+        // Index of diagonal `k` (x - y for the forward search) in a frontier.
+        let at = |k: isize| (center + k) as usize;
+        let (forward, reverse) = (&mut frontiers.forward, &mut frontiers.reverse);
         if d > 0 {
             for frontier in [&mut *forward, &mut *reverse] {
                 frontier[at(-d - 1)] = -1;
