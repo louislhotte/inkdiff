@@ -145,11 +145,11 @@ is a single measurement.
 
 | input | size | inkdiff `diff` | dissimilar | dmp-rs + cleanup |
 |---|---:|---:|---:|---:|
-| unrelated prose, 500 lines each | 31 KB + 31 KB | 0.13 s | 3.4 s | 2.1 s |
-| unrelated prose, 16,000 lines each | 1 MB + 1 MB | 0.50 s | | |
+| unrelated prose, 500 lines each | 31 KB + 31 KB | 0.04 s | 3.4 s | 2.1 s |
+| unrelated prose, 16,000 lines each | 1 MB + 1 MB | 0.26 s | | |
 | table of 3,000 rows, one value flipped on each | 68 KB + 66 KB | 0.03 s | 0.89 s | 0.64 s |
-| table of 30,000 rows, one value flipped on each | 713 KB + 693 KB | 0.14 s | 87 s | |
-| 8,000 lines, every 20th char changed | 500 KB + 500 KB | 0.17 s | | |
+| table of 30,000 rows, one value flipped on each | 713 KB + 693 KB | 0.06 s | 87 s | |
+| 8,000 lines, every 20th char changed | 500 KB + 500 KB | 0.12 s | | |
 
 Unrelated texts are reported as one replacement. The tables and the text with
 scattered changes are diffed in full: one change per flipped value and per
@@ -181,8 +181,8 @@ changed char.
   no line or word left whole to hold on to, ends that way too and is reported
   as replaced.
 - Large texts that are alike but differ in tens of thousands of places are
-  where `diff` is slowest: about 0.4 MB/s in the worst case measured (650 KB
-  of two-byte words with a space doubled after every tenth, 1.5 s).
+  where `diff` is slowest: about 0.7 MB/s in the worst case measured (650 KB
+  of two-byte words with a space doubled after every tenth, 0.9 s).
 - The library builds for `wasm32-unknown-unknown`, but there are no
   JavaScript bindings.
 

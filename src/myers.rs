@@ -89,7 +89,7 @@ const WORTHWHILE_PROGRESS: usize = 8;
 pub(crate) fn work_for(symbols: usize) -> usize {
     const PER_SYMBOL: usize = 1024;
     const FLOOR: usize = 1 << 16;
-    const CEILING: usize = 1 << 26;
+    const CEILING: usize = 1 << 24;
     symbols.saturating_mul(PER_SYMBOL).clamp(FLOOR, CEILING)
 }
 
