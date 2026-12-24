@@ -17,6 +17,16 @@ pub(crate) enum Op {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct TooFar;
 
+/// How much of the inputs a diff compared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Searched {
+    /// All of them.
+    All,
+    /// Some: a search ran out of work, and the parts it and the searches
+    /// after it were looking at were emitted as replaced.
+    Part,
+}
+
 /// Calls `emit` with the runs of an edit script that turns `old` into `new`,
 /// in order. Run lengths count symbols and are never zero. A change may come
 /// as several runs, with deletions and insertions in either order.
@@ -40,13 +50,15 @@ pub(crate) fn diff_within<T: Eq>(
     max_d: usize,
     work: usize,
     emit: &mut impl FnMut(Op, usize),
-) -> Result<(), TooFar> {
+) -> Result<Searched, TooFar> {
     let mut frontiers = Frontiers::new();
     let mut work = Work {
         left: work,
         grant: work,
+        searched: Searched::All,
     };
-    recurse(old, new, &mut frontiers, Some(max_d), &mut work, emit)
+    recurse(old, new, &mut frontiers, Some(max_d), &mut work, emit)?;
+    Ok(work.searched)
 }
 
 /// The work the searches of one diff may do.
@@ -56,6 +68,8 @@ struct Work {
     /// What they started with, and start with again after a search that ran
     /// out got far enough.
     grant: usize,
+    /// Whether any of them has given up so far.
+    searched: Searched,
 }
 
 /// A search that ran out of work was worth it if it got through this many
@@ -187,6 +201,7 @@ fn recurse<T: Eq>(
                 // searched: it would only find the odd small match in inputs
                 // that are otherwise given up on.
                 work.left = 0;
+                work.searched = Searched::Part;
                 None
             }
         }
@@ -475,7 +490,7 @@ mod tests {
             usize::MAX,
             &mut |op, len| runs.push((op, len)),
         );
-        assert_eq!(unlimited, Ok(()));
+        assert_eq!(unlimited, Ok(Searched::All));
         runs
     }
 
@@ -559,13 +574,17 @@ mod tests {
         };
         // Twelve edits: the two paths meet after six each.
         assert_eq!(attempt(5), (Err(TooFar), 0));
-        assert_eq!(attempt(6).0, Ok(()));
+        assert_eq!(attempt(6).0, Ok(Searched::All));
         assert_eq!(attempt(usize::MAX).1, attempt(6).1);
     }
 
     /// The result of a search with limited work, and what its runs add up to:
     /// the symbols of the old input, of the new one, and those changed.
-    fn limited(old: &[u8], new: &[u8], work: usize) -> (Result<(), TooFar>, usize, usize, usize) {
+    fn limited(
+        old: &[u8],
+        new: &[u8],
+        work: usize,
+    ) -> (Result<Searched, TooFar>, usize, usize, usize) {
         let mut runs = Vec::new();
         let result = diff_within(old, new, usize::MAX, work, &mut |op, len| {
             runs.push((op, len))
@@ -589,12 +608,18 @@ mod tests {
             new[at] = b'X';
         }
         // With enough work the script is the shortest: 50 symbols replaced.
-        assert_eq!(limited(&old, &new, usize::MAX), (Ok(()), 2_000, 2_000, 100));
+        assert_eq!(
+            limited(&old, &new, usize::MAX),
+            (Ok(Searched::All), 2_000, 2_000, 100)
+        );
         // With far too little for one search of the whole, the inputs are cut
         // where each search gets to. The script still covers both inputs, and
         // changes little more than it has to.
         let (result, old_len, new_len, changed) = limited(&old, &new, 200);
-        assert_eq!((result, old_len, new_len), (Ok(()), 2_000, 2_000));
+        assert_eq!(
+            (result, old_len, new_len),
+            (Ok(Searched::All), 2_000, 2_000)
+        );
         assert!((100..300).contains(&changed), "{changed} symbols changed");
     }
 
@@ -614,14 +639,17 @@ mod tests {
                 .collect()
         };
         let (old, new) = (text(2_000), text(2_000));
-        assert_eq!(limited(&old, &new, usize::MAX).0, Ok(()));
+        assert_eq!(limited(&old, &new, usize::MAX).0, Ok(Searched::All));
         // The first search gives up, having emitted nothing.
         assert_eq!(limited(&old, &new, 200), (Err(TooFar), 0, 0, 0));
         // With work for the first search but not for those after it, the
         // parts not searched are replaced: more changes than need be.
         let shortest = limited(&old, &new, usize::MAX).3;
         let (result, old_len, new_len, changed) = limited(&old, &new, 700_000);
-        assert_eq!((result, old_len, new_len), (Ok(()), 2_000, 2_000));
+        assert_eq!(
+            (result, old_len, new_len),
+            (Ok(Searched::Part), 2_000, 2_000)
+        );
         assert!(
             changed > shortest,
             "{changed} symbols changed, {shortest} in a shortest script"

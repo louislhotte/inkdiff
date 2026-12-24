@@ -175,7 +175,7 @@ fn push_char_runs(old: &str, new: &str, builder: &mut Builder) {
             builder.push(op, chars.iter().map(|c| c.len_utf8()).sum());
         })
     };
-    debug_assert_eq!(searched, Ok(()));
+    debug_assert_eq!(searched, Ok(myers::Searched::All));
 }
 
 /// Pushes the runs of a diff of `old` and `new` that deletes and inserts as
@@ -229,6 +229,7 @@ fn push_byte_runs(
             }
         },
     )
+    .map(|_| ())
 }
 
 /// Pushes the runs of a diff of `old` and `new` found by comparing whole
