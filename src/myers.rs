@@ -13,39 +13,34 @@ pub(crate) enum Op {
     Insert,
 }
 
-/// Calls `emit` with the runs of a shortest edit script that turns `old` into
-/// `new`, in order. Run lengths count symbols and are never zero. A change
-/// may come as several runs, with deletions and insertions in either order.
-#[cfg(test)]
-pub(crate) fn diff<T: Eq>(old: &[T], new: &[T], emit: &mut impl FnMut(Op, usize)) {
-    let mut work = usize::MAX;
-    let unlimited = diff_within(old, new, usize::MAX, &mut work, emit);
-    debug_assert_eq!(unlimited, Ok(()));
-}
-
 /// The search was abandoned because the inputs are too different.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct TooFar;
 
-/// Like [`diff`], within limits.
+/// Calls `emit` with the runs of an edit script that turns `old` into `new`,
+/// in order. Run lengths count symbols and are never zero. A change may come
+/// as several runs, with deletions and insertions in either order.
+///
+/// The script is a shortest one unless a limit is reached:
 ///
 /// - `max_d`: gives up, having emitted nothing, if the forward and reverse
 ///   paths of the first search have not met after `max_d` edits each. That is
 ///   roughly when a shortest script has more than `2 * max_d` edits.
-/// - `work`: how many diagonals the searches may still extend, counted down
-///   as they do. If the first search runs out it gives up in the same way. If
-///   a later one does, the part of the inputs it was looking at is emitted as
-///   a deletion and an insertion, and so is every part searched after it: the
-///   script is then valid but not the shortest.
+/// - `work`: how many diagonals the searches may extend in all. If the first
+///   search runs out it gives up in the same way. If a later one does, the
+///   part of the inputs it was looking at is emitted as a deletion and an
+///   insertion, and so is every part searched after it.
+///
+/// With both limits at `usize::MAX` the script is always a shortest one.
 pub(crate) fn diff_within<T: Eq>(
     old: &[T],
     new: &[T],
     max_d: usize,
-    work: &mut usize,
+    mut work: usize,
     emit: &mut impl FnMut(Op, usize),
 ) -> Result<(), TooFar> {
     let mut frontiers = Frontiers::new();
-    recurse(old, new, &mut frontiers, Some(max_d), work, emit)
+    recurse(old, new, &mut frontiers, Some(max_d), &mut work, emit)
 }
 
 /// The work a search of inputs with `symbols` symbols in total is worth when
@@ -400,11 +395,17 @@ pub(crate) fn common_suffix_len<T: Eq>(a: &[T], b: &[T]) -> usize {
 mod tests {
     use super::*;
 
+    /// The runs of a shortest script, with no limit on the search.
     fn script(old: &str, new: &str) -> Vec<(Op, usize)> {
         let mut runs = Vec::new();
-        diff(old.as_bytes(), new.as_bytes(), &mut |op, len| {
-            runs.push((op, len))
-        });
+        let unlimited = diff_within(
+            old.as_bytes(),
+            new.as_bytes(),
+            usize::MAX,
+            usize::MAX,
+            &mut |op, len| runs.push((op, len)),
+        );
+        assert_eq!(unlimited, Ok(()));
         runs
     }
 
@@ -481,7 +482,7 @@ mod tests {
         let (old, new) = (b"a1b2c3d4e5f6", b"a.b.c.d.e.f.");
         let attempt = |max_d| {
             let mut runs = Vec::new();
-            let result = diff_within(old, new, max_d, &mut usize::MAX.clone(), &mut |op, len| {
+            let result = diff_within(old, new, max_d, usize::MAX, &mut |op, len| {
                 runs.push((op, len))
             });
             (result, runs.len())
@@ -501,9 +502,9 @@ mod tests {
         for at in (0..new.len()).step_by(40) {
             new[at] = b'X';
         }
-        let attempt = |mut work: usize| {
+        let attempt = |work: usize| {
             let mut runs = Vec::new();
-            let result = diff_within(&old, &new, usize::MAX, &mut work, &mut |op, len| {
+            let result = diff_within(&old, &new, usize::MAX, work, &mut |op, len| {
                 runs.push((op, len))
             });
             let rebuilt_old: usize = runs

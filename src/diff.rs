@@ -138,21 +138,20 @@ fn push_runs(old: &str, new: &str, search: Search, builder: &mut Builder) {
 /// Pushes the runs of a diff of `old` and `new` that deletes and inserts as
 /// few chars as can be.
 fn push_char_runs(old: &str, new: &str, builder: &mut Builder) {
-    let mut unlimited = usize::MAX;
     let searched = if old.is_ascii() && new.is_ascii() {
         // One byte per char: diff the bytes directly.
         myers::diff_within(
             old.as_bytes(),
             new.as_bytes(),
             usize::MAX,
-            &mut unlimited,
+            usize::MAX,
             &mut |op, len| builder.push(op, len),
         )
     } else {
         let old: Vec<char> = old.chars().collect();
         let new: Vec<char> = new.chars().collect();
         let (mut old_at, mut new_at) = (0, 0);
-        myers::diff_within(&old, &new, usize::MAX, &mut unlimited, &mut |op, len| {
+        myers::diff_within(&old, &new, usize::MAX, usize::MAX, &mut |op, len| {
             // Turn the run's length in chars into a length in bytes.
             let chars = match op {
                 Op::Equal | Op::Delete => &old[old_at..old_at + len],
@@ -182,7 +181,7 @@ fn push_byte_runs(
     old: &str,
     new: &str,
     max_d: usize,
-    mut work: usize,
+    work: usize,
     builder: &mut Builder,
 ) -> Result<(), TooFar> {
     // Where the next run starts in `old`.
@@ -191,7 +190,7 @@ fn push_byte_runs(
         old.as_bytes(),
         new.as_bytes(),
         max_d,
-        &mut work,
+        work,
         &mut |op, len| match op {
             Op::Delete => {
                 builder.push(op, len);

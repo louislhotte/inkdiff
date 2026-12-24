@@ -168,9 +168,9 @@ fn keep_common(
     kept: &mut Vec<(usize, usize)>,
 ) -> Result<(), myers::TooFar> {
     let (old_ids, new_ids) = (old.ids_at(old_positions), new.ids_at(new_positions));
-    let mut work = work_for(old_ids.len() + new_ids.len());
+    let work = work_for(old_ids.len() + new_ids.len());
     let (mut old_at, mut new_at) = (0, 0);
-    myers::diff_within(&old_ids, &new_ids, usize::MAX, &mut work, &mut |op, len| {
+    myers::diff_within(&old_ids, &new_ids, usize::MAX, work, &mut |op, len| {
         if op == Op::Equal {
             kept.extend(
                 old_positions[old_at..old_at + len]
