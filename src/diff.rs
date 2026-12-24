@@ -1,4 +1,6 @@
+use crate::cleanup;
 use crate::myers::{self, Op};
+use crate::script::{Builder, Edit};
 
 /// One edit in a diff: a run of text that is kept, removed or added.
 ///
@@ -23,26 +25,21 @@ pub enum Diff<'a> {
 /// The diff is minimal: no other diff deletes and inserts fewer `char`s in
 /// total.
 pub fn diff<'a>(old: &'a str, new: &'a str) -> Vec<Diff<'a>> {
-    let mut builder = Builder {
-        old,
-        new,
-        equal: 0,
-        deleted: 0,
-        inserted: 0,
-        edits: Vec::new(),
-    };
-    let (head, old, new) = split_common_prefix(old, new);
-    let (old, new, tail) = split_common_suffix(old, new);
+    let mut builder = Builder::default();
+    let (head, old_middle, new_middle) = split_common_prefix(old, new);
+    let (old_middle, new_middle, tail) = split_common_suffix(old_middle, new_middle);
 
     builder.push(Op::Equal, head.len());
-    if old.is_ascii() && new.is_ascii() {
+    if old_middle.is_ascii() && new_middle.is_ascii() {
         // One byte per char: diff the bytes directly.
-        myers::diff(old.as_bytes(), new.as_bytes(), &mut |op, len| {
-            builder.push(op, len)
-        });
+        myers::diff(
+            old_middle.as_bytes(),
+            new_middle.as_bytes(),
+            &mut |op, len| builder.push(op, len),
+        );
     } else {
-        let old: Vec<char> = old.chars().collect();
-        let new: Vec<char> = new.chars().collect();
+        let old: Vec<char> = old_middle.chars().collect();
+        let new: Vec<char> = new_middle.chars().collect();
         let (mut old_at, mut new_at) = (0, 0);
         myers::diff(&old, &new, &mut |op, len| {
             // Turn the run's length in chars into a length in bytes.
@@ -60,71 +57,35 @@ pub fn diff<'a>(old: &'a str, new: &'a str) -> Vec<Diff<'a>> {
         });
     }
     builder.push(Op::Equal, tail.len());
-    builder.finish()
+
+    let mut edits = builder.finish();
+    cleanup::merge(&mut edits, old, new);
+    with_text(&edits, old, new)
 }
 
-/// Collects runs, given in order with their length in bytes, into edits.
-///
-/// Consecutive runs of the same kind are merged, and a deletion always comes
-/// before the insertion that replaces it.
-struct Builder<'a> {
-    /// What is left of each input after the edits pushed so far.
-    old: &'a str,
-    new: &'a str,
-    /// Bytes pushed but not yet turned into edits. Either `equal` is zero or
-    /// both `deleted` and `inserted` are.
-    equal: usize,
-    deleted: usize,
-    inserted: usize,
-    edits: Vec<Diff<'a>>,
-}
-
-impl<'a> Builder<'a> {
-    fn push(&mut self, op: Op, len: usize) {
-        if len == 0 {
-            return;
-        }
-        if (op == Op::Equal) != (self.equal > 0) {
-            self.flush();
-        }
-        match op {
-            Op::Equal => self.equal += len,
-            Op::Delete => self.deleted += len,
-            Op::Insert => self.inserted += len,
-        }
-    }
-
-    fn flush(&mut self) {
-        if self.equal > 0 {
-            let (text, rest) = self.old.split_at(self.equal);
-            self.edits.push(Diff::Equal(text));
-            self.old = rest;
-            self.new = &self.new[self.equal..];
-            self.equal = 0;
-        }
-        if self.deleted > 0 {
-            let (text, rest) = self.old.split_at(self.deleted);
-            self.edits.push(Diff::Delete(text));
-            self.old = rest;
-            self.deleted = 0;
-        }
-        if self.inserted > 0 {
-            let (text, rest) = self.new.split_at(self.inserted);
-            self.edits.push(Diff::Insert(text));
-            self.new = rest;
-            self.inserted = 0;
-        }
-    }
-
-    fn finish(mut self) -> Vec<Diff<'a>> {
-        self.flush();
-        self.edits
-    }
+/// Pairs each run of a script with its text.
+fn with_text<'a>(edits: &[Edit], mut old: &'a str, mut new: &'a str) -> Vec<Diff<'a>> {
+    let take = |text: &mut &'a str, len| {
+        let (taken, rest) = text.split_at(len);
+        *text = rest;
+        taken
+    };
+    edits
+        .iter()
+        .map(|edit| match edit.op {
+            Op::Equal => {
+                take(&mut new, edit.len);
+                Diff::Equal(take(&mut old, edit.len))
+            }
+            Op::Delete => Diff::Delete(take(&mut old, edit.len)),
+            Op::Insert => Diff::Insert(take(&mut new, edit.len)),
+        })
+        .collect()
 }
 
 /// Splits off the longest prefix shared by `a` and `b`, returning it with the
 /// remainder of each.
-fn split_common_prefix<'a, 'b>(a: &'a str, b: &'b str) -> (&'a str, &'a str, &'b str) {
+pub(crate) fn split_common_prefix<'a, 'b>(a: &'a str, b: &'b str) -> (&'a str, &'a str, &'b str) {
     let mut len = myers::common_prefix_len(a.as_bytes(), b.as_bytes());
     // Two different chars can start with the same bytes: back out of them.
     while !a.is_char_boundary(len) {
@@ -136,7 +97,7 @@ fn split_common_prefix<'a, 'b>(a: &'a str, b: &'b str) -> (&'a str, &'a str, &'b
 
 /// Splits off the longest suffix shared by `a` and `b`, returning the
 /// remainder of each with it.
-fn split_common_suffix<'a, 'b>(a: &'a str, b: &'b str) -> (&'a str, &'b str, &'a str) {
+pub(crate) fn split_common_suffix<'a, 'b>(a: &'a str, b: &'b str) -> (&'a str, &'b str, &'a str) {
     let mut len = myers::common_suffix_len(a.as_bytes(), b.as_bytes());
     // Two different chars can end with the same bytes: back out of them.
     while !a.is_char_boundary(a.len() - len) {
