@@ -26,22 +26,43 @@ pub(crate) struct TooFar;
 /// - `max_d`: gives up, having emitted nothing, if the forward and reverse
 ///   paths of the first search have not met after `max_d` edits each. That is
 ///   roughly when a shortest script has more than `2 * max_d` edits.
-/// - `work`: how many diagonals the searches may extend in all. If the first
-///   search runs out it gives up in the same way. If a later one does, the
-///   part of the inputs it was looking at is emitted as a deletion and an
-///   insertion, and so is every part searched after it.
+/// - `work`: how many diagonals the searches may extend. A search that runs
+///   out, having got far for the edits it took, cuts the inputs where it got
+///   to and the work starts afresh: the inputs are alike, and worth the
+///   effort. Otherwise the first search gives up as above, and a later one
+///   emits the part of the inputs it was looking at as a deletion and an
+///   insertion, as does every search after it.
 ///
 /// With both limits at `usize::MAX` the script is always a shortest one.
 pub(crate) fn diff_within<T: Eq>(
     old: &[T],
     new: &[T],
     max_d: usize,
-    mut work: usize,
+    work: usize,
     emit: &mut impl FnMut(Op, usize),
 ) -> Result<(), TooFar> {
     let mut frontiers = Frontiers::new();
+    let mut work = Work {
+        left: work,
+        grant: work,
+    };
     recurse(old, new, &mut frontiers, Some(max_d), &mut work, emit)
 }
+
+/// The work the searches of one diff may do.
+struct Work {
+    /// The diagonals they may still extend.
+    left: usize,
+    /// What they started with, and start with again after a search that ran
+    /// out got far enough.
+    grant: usize,
+}
+
+/// A search that ran out of work was worth it if it got through this many
+/// symbols for each edit it took, that is if fewer than one symbol in eight
+/// had changed. Unrelated texts do not come near: taking an edit there gets
+/// through about two symbols.
+const WORTHWHILE_PROGRESS: usize = 8;
 
 /// The work a search of inputs with `symbols` symbols in total is worth when
 /// a shortest script is not required.
@@ -56,6 +77,18 @@ pub(crate) fn work_for(symbols: usize) -> usize {
     const FLOOR: usize = 1 << 16;
     const CEILING: usize = 1 << 26;
     symbols.saturating_mul(PER_SYMBOL).clamp(FLOOR, CEILING)
+}
+
+/// Why a search stopped before its two paths met.
+enum Stuck {
+    /// The paths took more edits than the limit.
+    TooManyEdits,
+    /// There was no work left, after `edits` edits each. The forward path had
+    /// got as far as the point `reached` of the inputs.
+    OutOfWork {
+        reached: (usize, usize),
+        edits: usize,
+    },
 }
 
 /// The furthest point reached on each diagonal by the forward and the reverse
@@ -78,6 +111,20 @@ impl Frontiers {
             reverse: Vec::new(),
             radius: 0,
         }
+    }
+
+    /// The point furthest along both inputs, of lengths `n` and `m`, that the
+    /// forward search has reached on diagonals `-d..=d`.
+    fn furthest(&self, d: isize, n: isize, m: isize) -> (usize, usize) {
+        let mut best = (0, 0);
+        for k in -d..=d {
+            let x = self.forward[(self.radius as isize + k) as usize];
+            let y = x - k;
+            if (0..=n).contains(&x) && (0..=m).contains(&y) && x + y > best.0 + best.1 {
+                best = (x, y);
+            }
+        }
+        (best.0 as usize, best.1 as usize)
     }
 
     /// Makes room for diagonals `-radius..=radius`, keeping what is there.
@@ -104,7 +151,7 @@ fn recurse<T: Eq>(
     frontiers: &mut Frontiers,
     // The edit limit, for the first search only.
     first: Option<usize>,
-    work: &mut usize,
+    work: &mut Work,
     emit: &mut impl FnMut(Op, usize),
 ) -> Result<(), TooFar> {
     let prefix = common_prefix_len(old, new);
@@ -117,11 +164,31 @@ fn recurse<T: Eq>(
     let split = if old.len() <= 1 || new.len() <= 1 || inside.is_some() {
         None
     } else {
-        match bisect(old, new, frontiers, first.unwrap_or(usize::MAX), work) {
+        match bisect(
+            old,
+            new,
+            frontiers,
+            first.unwrap_or(usize::MAX),
+            &mut work.left,
+        ) {
             Ok(split) => split,
-            Err(TooFar) if first.is_some() => return Err(TooFar),
-            // Out of work part of the way through: settle for a replacement.
-            Err(TooFar) => None,
+            Err(Stuck::OutOfWork {
+                reached: (x, y),
+                edits,
+            }) if x + y >= WORTHWHILE_PROGRESS * edits.max(1) && x + y < old.len() + new.len() => {
+                // The inputs are alike: cut them where the search got to. The
+                // script is no longer sure to be a shortest one.
+                work.left = work.grant;
+                Some((x, y))
+            }
+            Err(_) if first.is_some() => return Err(TooFar),
+            Err(_) => {
+                // Settle for a replacement, here and for what is still to be
+                // searched: it would only find the odd small match in inputs
+                // that are otherwise given up on.
+                work.left = 0;
+                None
+            }
         }
     };
 
@@ -198,8 +265,8 @@ fn find<T: Eq>(haystack: &[T], needle: &[T]) -> Option<usize> {
 
 /// Finds a point `(x, y)` on a shortest edit path from `(0, 0)` to
 /// `(old.len(), new.len())`, so that the path can be split there. Returns
-/// `None` when the inputs have nothing in common, and `TooFar` when the two
-/// searches have not met after `limit` edits each or `work` runs out.
+/// `None` when the inputs have nothing in common, and why it stopped when the
+/// two searches have not met after `limit` edits each or `work` runs out.
 ///
 /// Both inputs must be non-empty and share no prefix or suffix.
 fn bisect<T: Eq>(
@@ -208,7 +275,7 @@ fn bisect<T: Eq>(
     frontiers: &mut Frontiers,
     limit: usize,
     work: &mut usize,
-) -> Result<Option<(usize, usize)>, TooFar> {
+) -> Result<Option<(usize, usize)>, Stuck> {
     let n = old.len() as isize;
     let m = new.len() as isize;
     let max_d = (n + m + 1) / 2;
@@ -237,13 +304,13 @@ fn bisect<T: Eq>(
         // This round extends up to d + 1 diagonals in each direction.
         let cost = 2 * (d as usize + 1);
         if d as usize > limit {
-            return Err(TooFar);
+            return Err(Stuck::TooManyEdits);
         }
         let Some(left) = work.checked_sub(cost) else {
-            // Leave nothing for later searches either: they would only find
-            // the odd small match in a text that is otherwise given up on.
-            *work = 0;
-            return Err(TooFar);
+            return Err(Stuck::OutOfWork {
+                reached: frontiers.furthest(d - 1, n, m),
+                edits: d as usize,
+            });
         };
         *work = left;
         // This round reads diagonals -d - 1 to d + 1.
@@ -496,46 +563,69 @@ mod tests {
         assert_eq!(attempt(usize::MAX).1, attempt(6).1);
     }
 
+    /// The result of a search with limited work, and what its runs add up to:
+    /// the symbols of the old input, of the new one, and those changed.
+    fn limited(old: &[u8], new: &[u8], work: usize) -> (Result<(), TooFar>, usize, usize, usize) {
+        let mut runs = Vec::new();
+        let result = diff_within(old, new, usize::MAX, work, &mut |op, len| {
+            runs.push((op, len))
+        });
+        let total =
+            |keep: fn(Op) -> bool| runs.iter().filter(|run| keep(run.0)).map(|run| run.1).sum();
+        (
+            result,
+            total(|op| op != Op::Insert),
+            total(|op| op != Op::Delete),
+            total(|op| op != Op::Equal),
+        )
+    }
+
     #[test]
-    fn a_search_out_of_work_settles_for_replacements() {
-        // Edits spread over a long text: the first search splits it, and the
-        // searches of the halves need work of their own.
+    fn a_search_out_of_work_keeps_going_on_inputs_that_are_alike() {
+        // One symbol in forty changed: 50 of them over a long text.
         let old: Vec<u8> = (0..2_000).map(|i| b'a' + (i % 7) as u8).collect();
         let mut new = old.clone();
         for at in (0..new.len()).step_by(40) {
             new[at] = b'X';
         }
-        let attempt = |work: usize| {
-            let mut runs = Vec::new();
-            let result = diff_within(&old, &new, usize::MAX, work, &mut |op, len| {
-                runs.push((op, len))
-            });
-            let rebuilt_old: usize = runs
-                .iter()
-                .filter(|run| run.0 != Op::Insert)
-                .map(|run| run.1)
-                .sum();
-            let rebuilt_new: usize = runs
-                .iter()
-                .filter(|run| run.0 != Op::Delete)
-                .map(|run| run.1)
-                .sum();
-            let edits: usize = runs
-                .iter()
-                .filter(|run| run.0 != Op::Equal)
-                .map(|run| run.1)
-                .sum();
-            (result, rebuilt_old, rebuilt_new, edits)
-        };
+        // With enough work the script is the shortest: 50 symbols replaced.
+        assert_eq!(limited(&old, &new, usize::MAX), (Ok(()), 2_000, 2_000, 100));
+        // With far too little for one search of the whole, the inputs are cut
+        // where each search gets to. The script still covers both inputs, and
+        // changes little more than it has to.
+        let (result, old_len, new_len, changed) = limited(&old, &new, 200);
+        assert_eq!((result, old_len, new_len), (Ok(()), 2_000, 2_000));
+        assert!((100..300).contains(&changed), "{changed} symbols changed");
+    }
 
-        // With enough work the script is the shortest: 50 chars replaced.
-        assert_eq!(attempt(usize::MAX), (Ok(()), 2_000, 2_000, 100));
-        // With none at all, the first search gives up.
-        assert_eq!(attempt(0).0, Err(TooFar));
-        // In between, it is longer but still covers both texts.
-        let (result, rebuilt_old, rebuilt_new, edits) = attempt(3_500);
-        assert_eq!((result, rebuilt_old, rebuilt_new), (Ok(()), 2_000, 2_000));
-        assert!(edits > 100, "{edits} edit symbols");
+    #[test]
+    fn a_search_out_of_work_gives_up_on_inputs_that_are_not_alike() {
+        // Two texts over the same few symbols with nothing else in common:
+        // a search gets through about two symbols for each edit.
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut text = |len: usize| -> Vec<u8> {
+            (0..len)
+                .map(|_| {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    b'a' + (state % 4) as u8
+                })
+                .collect()
+        };
+        let (old, new) = (text(2_000), text(2_000));
+        assert_eq!(limited(&old, &new, usize::MAX).0, Ok(()));
+        // The first search gives up, having emitted nothing.
+        assert_eq!(limited(&old, &new, 200), (Err(TooFar), 0, 0, 0));
+        // With work for the first search but not for those after it, the
+        // parts not searched are replaced: more changes than need be.
+        let shortest = limited(&old, &new, usize::MAX).3;
+        let (result, old_len, new_len, changed) = limited(&old, &new, 700_000);
+        assert_eq!((result, old_len, new_len), (Ok(()), 2_000, 2_000));
+        assert!(
+            changed > shortest,
+            "{changed} symbols changed, {shortest} in a shortest script"
+        );
     }
 
     #[test]
