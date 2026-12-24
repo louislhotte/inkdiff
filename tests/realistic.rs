@@ -210,3 +210,48 @@ fn unchanged_lines_are_kept_when_a_third_of_a_long_text_is_rewritten() {
         "{changes} deletions for 133 rewritten lines"
     );
 }
+
+#[test]
+fn a_change_of_line_endings_is_a_carriage_return_per_line() {
+    // Enough lines that the texts are compared by lines first, where the two
+    // versions of a line count as the same line.
+    let line = |i: usize| format!("    item {i} = lookup(table, key_{i});");
+    let old: String = (0..2_000).map(|i| line(i) + "\n").collect();
+    let new: String = (0..2_000).map(|i| line(i) + "\r\n").collect();
+
+    let edits = diff(&old, &new);
+    let inserted: Vec<&str> = edits
+        .iter()
+        .filter_map(|edit| match edit {
+            Diff::Insert(text) => Some(*text),
+            Diff::Equal(_) => None,
+            Diff::Delete(text) => panic!("{text:?} deleted"),
+        })
+        .collect();
+    assert_eq!(inserted.len(), 2_000);
+    assert!(inserted.iter().all(|&text| text == "\r"));
+}
+
+#[test]
+fn a_change_of_indentation_touches_only_the_indentation() {
+    // Four spaces become a tab on every line, and one line really changes.
+    let line = |i: usize, indent: &str| format!("{indent}item {i} = lookup(table, key_{i});\n");
+    let old: String = (0..2_000).map(|i| line(i, "    ")).collect();
+    let new: String = (0..2_000)
+        .map(|i| line(i, "\t"))
+        .collect::<String>()
+        .replace("item 700 =", "item 700 +=");
+
+    let edits = diff(&old, &new);
+    let (mut spaces, mut tabs, mut others) = (0, 0, Vec::new());
+    for edit in &edits {
+        match edit {
+            Diff::Equal(_) => {}
+            Diff::Delete("    ") => spaces += 1,
+            Diff::Insert("\t") => tabs += 1,
+            other => others.push(*other),
+        }
+    }
+    assert_eq!((spaces, tabs), (2_000, 2_000));
+    assert_eq!(others, [Diff::Insert("+")]);
+}
