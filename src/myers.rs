@@ -227,14 +227,20 @@ fn bisect<T: Eq>(
 
         // Extend the forward path by one edit.
         let mut k1 = -d + k1_start;
+        // The frontier on the diagonal below the current one.
+        let mut below = forward[at(k1 - 1)];
         while k1 <= d - k1_end {
-            let mut x1 = if k1 == -d || (k1 != d && forward[at(k1 - 1)] < forward[at(k1 + 1)]) {
-                forward[at(k1 + 1)]
-            } else {
-                forward[at(k1 - 1)] + 1
-            };
+            // Step right from the diagonal below or down from the one above,
+            // whichever gets further. The unreached diagonals around the
+            // range hold -1, so the ends of the range need no special case.
+            let above = forward[at(k1 + 1)];
+            let mut x1 = above.max(below + 1);
+            below = above;
             let mut y1 = x1 - k1;
-            if (0..n).contains(&x1) && (0..m).contains(&y1) && old[x1 as usize] == new[y1 as usize]
+            // A negative coordinate wraps to a huge one and fails the test.
+            if (x1 as usize) < old.len()
+                && (y1 as usize) < new.len()
+                && old[x1 as usize] == new[y1 as usize]
             {
                 let snake = common_prefix_len(&old[x1 as usize..], &new[y1 as usize..]) as isize;
                 x1 += snake;
@@ -260,15 +266,14 @@ fn bisect<T: Eq>(
 
         // Extend the reverse path by one edit.
         let mut k2 = -d + k2_start;
+        let mut below = reverse[at(k2 - 1)];
         while k2 <= d - k2_end {
-            let mut x2 = if k2 == -d || (k2 != d && reverse[at(k2 - 1)] < reverse[at(k2 + 1)]) {
-                reverse[at(k2 + 1)]
-            } else {
-                reverse[at(k2 - 1)] + 1
-            };
+            let above = reverse[at(k2 + 1)];
+            let mut x2 = above.max(below + 1);
+            below = above;
             let mut y2 = x2 - k2;
-            if (0..n).contains(&x2)
-                && (0..m).contains(&y2)
+            if (x2 as usize) < old.len()
+                && (y2 as usize) < new.len()
                 && old[(n - x2 - 1) as usize] == new[(m - y2 - 1) as usize]
             {
                 let snake = common_suffix_len(&old[..(n - x2) as usize], &new[..(m - y2) as usize])
