@@ -125,11 +125,11 @@ impl<'a> Builder<'a> {
 /// Splits off the longest prefix shared by `a` and `b`, returning it with the
 /// remainder of each.
 fn split_common_prefix<'a, 'b>(a: &'a str, b: &'b str) -> (&'a str, &'a str, &'b str) {
-    let len = a
-        .char_indices()
-        .zip(b.chars())
-        .find(|&((_, x), y)| x != y)
-        .map_or(a.len().min(b.len()), |((at, _), _)| at);
+    let mut len = myers::common_prefix_len(a.as_bytes(), b.as_bytes());
+    // Two different chars can start with the same bytes: back out of them.
+    while !a.is_char_boundary(len) {
+        len -= 1;
+    }
     let (prefix, a_rest) = a.split_at(len);
     (prefix, a_rest, &b[len..])
 }
@@ -137,13 +137,11 @@ fn split_common_prefix<'a, 'b>(a: &'a str, b: &'b str) -> (&'a str, &'a str, &'b
 /// Splits off the longest suffix shared by `a` and `b`, returning the
 /// remainder of each with it.
 fn split_common_suffix<'a, 'b>(a: &'a str, b: &'b str) -> (&'a str, &'b str, &'a str) {
-    let len: usize = a
-        .chars()
-        .rev()
-        .zip(b.chars().rev())
-        .take_while(|(x, y)| x == y)
-        .map(|(x, _)| x.len_utf8())
-        .sum();
+    let mut len = myers::common_suffix_len(a.as_bytes(), b.as_bytes());
+    // Two different chars can end with the same bytes: back out of them.
+    while !a.is_char_boundary(a.len() - len) {
+        len -= 1;
+    }
     let (a_rest, suffix) = a.split_at(a.len() - len);
     (a_rest, &b[..b.len() - len], suffix)
 }
