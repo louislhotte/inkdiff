@@ -7,6 +7,10 @@ use crate::tokens::{self, Unit};
 ///
 /// The text is borrowed from the inputs of the diff, so a diff allocates
 /// nothing beyond the list of edits.
+///
+/// Edits begin and end between `char`s, which is not always between what a
+/// reader sees as characters: an edit can separate a letter from a combining
+/// accent that follows it, or fall inside an emoji made of several `char`s.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Diff<'a> {
     /// Text present in both the old and the new input.
