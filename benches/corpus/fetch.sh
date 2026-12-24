@@ -1,20 +1,29 @@
 #!/usr/bin/env bash
-# Download the benchmark corpus described in manifest.txt into target/corpus.
+# Download a benchmark corpus into target/.
 #
-# Output: target/corpus/<repo>__<path with / as _>/<NN>, oldest revision
-# first. The corpus is pinned by commit, so every run produces the same files.
-# It is not committed: it is a few megabytes of other projects' text.
+#   fetch.sh           manifest.txt into target/corpus
+#   fetch.sh holdout   holdout.txt  into target/corpus-holdout
+#
+# Output: <directory>/<repo>__<path with / as _>/<NN>, oldest revision first.
+# A corpus is pinned by commit, so every run produces the same files. It is
+# not committed: it is a few megabytes of other projects' text.
 set -euo pipefail
 
 REVISIONS=26
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(git -C "$here" rev-parse --show-toplevel)"
-out="$root/target/corpus"
+if [[ $# -eq 0 ]]; then
+  manifest="$here/manifest.txt"
+  out="$root/target/corpus"
+else
+  manifest="$here/$1.txt"
+  out="$root/target/corpus-$1"
+fi
 clones="$root/target/corpus-clones"
 mkdir -p "$out" "$clones"
 
 # </dev/null on the git calls: git must not swallow the lines the loops read.
-grep -v '^#' "$here/manifest.txt" | while read -r url commit path; do
+grep -v '^#' "$manifest" | while read -r url commit path; do
   repo="$(basename "$url")"
   clone="$clones/$repo"
   if [[ ! -d "$clone" ]]; then
