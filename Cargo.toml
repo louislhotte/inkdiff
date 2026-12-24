@@ -19,3 +19,7 @@ similar = "3"
 [[bench]]
 name = "corpus"
 harness = false
+
+[[bench]]
+name = "short"
+harness = false
