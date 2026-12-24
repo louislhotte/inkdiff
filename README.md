@@ -102,8 +102,9 @@ cargo bench --bench corpus
 - Letters and digits of any script count as part of a word when edits are
   moved onto boundaries. diff-match-patch treats every non-ASCII letter as
   punctuation.
-- Lengths are compared in bytes, not UTF-16 units, when deciding whether a
-  match is short. This only matters for non-ASCII text.
+- Lengths are compared in chars, not UTF-16 units, when deciding whether a
+  match is short. This only differs for chars outside the Basic Multilingual
+  Plane, such as emoji, which count once and not twice.
 
 ## Development
 
