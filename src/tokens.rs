@@ -44,9 +44,16 @@ pub(crate) struct Block {
 /// replacement around them.
 ///
 /// The search is given work in proportion to the number of tokens: see
-/// [`myers::work_for`]. Tokens it did not get to compare are part of a
-/// replacement.
+/// [`myers::work_for`]. When that is not enough to compare all the tokens at
+/// once, they are compared between the tokens that occur once in each text.
+/// Tokens that are still not compared are part of a replacement.
 pub(crate) fn blocks(old: &str, new: &str, unit: Unit) -> Vec<Block> {
+    blocks_within(old, new, unit, myers::work_for)
+}
+
+/// [`blocks`], with the work a search of a number of tokens may do given by
+/// `work_for`.
+fn blocks_within(old: &str, new: &str, unit: Unit, work_for: fn(usize) -> usize) -> Vec<Block> {
     let (old_text, new_text) = (old, new);
     // The same token gets the same id in both texts.
     let mut ids = HashMap::new();
@@ -67,26 +74,28 @@ pub(crate) fn blocks(old: &str, new: &str, unit: Unit) -> Vec<Block> {
 
     // The tokens to keep, as their positions in the old and the new text.
     let mut kept: Vec<(usize, usize)> = Vec::new();
-    let (mut old_at, mut new_at) = (0, 0);
-    let (old_ids, new_ids) = (old.ids_at(&old_shared), new.ids_at(&new_shared));
-    let mut work = myers::work_for(old_ids.len() + new_ids.len());
-    // If even the first search runs out of work, no token is kept.
-    let _ = myers::diff_within(&old_ids, &new_ids, usize::MAX, &mut work, &mut |op, len| {
-        if op == Op::Equal {
-            kept.extend(
-                old_shared[old_at..old_at + len]
-                    .iter()
-                    .copied()
-                    .zip(new_shared[new_at..].iter().copied()),
-            );
+    if keep_common(&old, &new, &old_shared, &new_shared, work_for, &mut kept).is_err() {
+        // Too much to compare in one go. Tokens that occur once in each text
+        // can be paired up without a search: hold on to those that come in
+        // the same order in both, and compare what lies between them.
+        let anchors = anchors(&old, &new, &old_shared, &new_shared, ids.len());
+        if !anchors.is_empty() {
+            let (mut old_from, mut new_from) = (0, 0);
+            let end = (old_shared.len(), new_shared.len());
+            for (old_anchor, new_anchor) in anchors.into_iter().chain([end]) {
+                let between = (
+                    &old_shared[old_from..old_anchor],
+                    &new_shared[new_from..new_anchor],
+                );
+                // A stretch that is still too much is left as replaced.
+                let _ = keep_common(&old, &new, between.0, between.1, work_for, &mut kept);
+                if (old_anchor, new_anchor) != end {
+                    kept.push((old_shared[old_anchor], new_shared[new_anchor]));
+                }
+                (old_from, new_from) = (old_anchor + 1, new_anchor + 1);
+            }
         }
-        if op != Op::Insert {
-            old_at += len;
-        }
-        if op != Op::Delete {
-            new_at += len;
-        }
-    });
+    }
 
     let mut blocks: Vec<Block> = Vec::new();
     // The tokens before these are in a block already.
@@ -142,6 +151,104 @@ pub(crate) fn blocks(old: &str, new: &str, unit: Unit) -> Vec<Block> {
         );
     }
     merged
+}
+
+/// Adds to `kept` the tokens that a shortest diff of the tokens at the given
+/// positions keeps, as pairs of positions in the old and the new text.
+///
+/// The search may do the work that `work_for` gives for the number of tokens.
+/// If it runs out part of the way, the tokens it did not get to are not kept;
+/// if it does before finding anything, that is an error.
+fn keep_common(
+    old: &Tokens,
+    new: &Tokens,
+    old_positions: &[usize],
+    new_positions: &[usize],
+    work_for: fn(usize) -> usize,
+    kept: &mut Vec<(usize, usize)>,
+) -> Result<(), myers::TooFar> {
+    let (old_ids, new_ids) = (old.ids_at(old_positions), new.ids_at(new_positions));
+    let mut work = work_for(old_ids.len() + new_ids.len());
+    let (mut old_at, mut new_at) = (0, 0);
+    myers::diff_within(&old_ids, &new_ids, usize::MAX, &mut work, &mut |op, len| {
+        if op == Op::Equal {
+            kept.extend(
+                old_positions[old_at..old_at + len]
+                    .iter()
+                    .copied()
+                    .zip(new_positions[new_at..].iter().copied()),
+            );
+        }
+        if op != Op::Insert {
+            old_at += len;
+        }
+        if op != Op::Delete {
+            new_at += len;
+        }
+    })
+}
+
+/// Pairs up the tokens that occur exactly once among `old_positions` and once
+/// among `new_positions`, and returns the longest run of pairs that are in the
+/// same order in both texts, as indices into the two lists.
+///
+/// This is the first step of a patience diff. A token that occurs once on each
+/// side is the same token, and the pairs that keep their order cut the texts
+/// into stretches that can be compared one at a time.
+fn anchors(
+    old: &Tokens,
+    new: &Tokens,
+    old_positions: &[usize],
+    new_positions: &[usize],
+    ids: usize,
+) -> Vec<(usize, usize)> {
+    let mut old_count = vec![0u32; ids];
+    for &at in old_positions {
+        old_count[old.ids[at] as usize] += 1;
+    }
+    let mut new_count = vec![0u32; ids];
+    let mut new_index = vec![0; ids];
+    for (index, &at) in new_positions.iter().enumerate() {
+        new_count[new.ids[at] as usize] += 1;
+        new_index[new.ids[at] as usize] = index;
+    }
+    let pairs: Vec<(usize, usize)> = old_positions
+        .iter()
+        .enumerate()
+        .filter_map(|(index, &at)| {
+            let id = old.ids[at] as usize;
+            (old_count[id] == 1 && new_count[id] == 1).then(|| (index, new_index[id]))
+        })
+        .collect();
+    longest_increasing(&pairs)
+}
+
+/// The longest run of `pairs`, which are in increasing order of their first
+/// number, that is also in increasing order of their second. The second
+/// numbers are all different.
+fn longest_increasing(pairs: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    // For each length of run, the pair with the smallest second number that
+    // ends a run of that length so far; and for each pair, the one before it
+    // in the run it ends.
+    let mut ends: Vec<usize> = Vec::new();
+    let mut before: Vec<Option<usize>> = Vec::with_capacity(pairs.len());
+    for (index, &(_, second)) in pairs.iter().enumerate() {
+        let length = ends.partition_point(|&end| pairs[end].1 < second);
+        before.push(length.checked_sub(1).map(|shorter| ends[shorter]));
+        if length == ends.len() {
+            ends.push(index);
+        } else {
+            ends[length] = index;
+        }
+    }
+    let mut run = Vec::with_capacity(ends.len());
+    let mut last = ends.last().copied();
+    while let Some(index) = last {
+        run.push(pairs[index]);
+        last = before[index];
+    }
+    run.reverse();
+    run
 }
 
 /// Appends `block`, merging it into the last one if they are of one kind.
@@ -417,6 +524,69 @@ mod tests {
             blocks("first    second", "first  second", Words),
             [same(5, 5), replaced(4, 2), same(6, 6)],
         );
+    }
+
+    #[test]
+    fn longest_increasing_run_of_pairs() {
+        assert_eq!(longest_increasing(&[]), []);
+        assert_eq!(longest_increasing(&[(0, 5)]), [(0, 5)]);
+        // 3, 4, 9 is the longest increasing run of 3, 8, 4, 1, 9.
+        assert_eq!(
+            longest_increasing(&[(0, 3), (1, 8), (2, 4), (3, 1), (4, 9)]),
+            [(0, 3), (2, 4), (4, 9)]
+        );
+        // Nothing in order: any single pair will do, the smallest is given.
+        assert_eq!(longest_increasing(&[(0, 9), (1, 5), (2, 2)]), [(2, 2)]);
+    }
+
+    #[test]
+    fn anchors_are_the_tokens_found_once_on_each_side_and_in_order() {
+        let mut ids = HashMap::new();
+        // "b" is twice in the old text and "x" is in the new one only. "e"
+        // comes before "c" and "d" in the new text, after them in the old.
+        let old = Tokens::new("a\nb\nb\nc\nd\ne\n", Lines, &mut ids);
+        let new = Tokens::new("a\nb\ne\nx\nc\nd\n", Lines, &mut ids);
+        let all = |tokens: &Tokens| (0..tokens.ids.len()).collect::<Vec<_>>();
+        assert_eq!(
+            anchors(&old, &new, &all(&old), &all(&new), ids.len()),
+            [(0, 0), (3, 4), (4, 5)]
+        );
+    }
+
+    #[test]
+    fn a_search_too_large_for_its_work_is_cut_at_the_anchors() {
+        // Every row of a table has one of two values swapped for the other.
+        // The numbers occur once each: they are the anchors.
+        let old: String = (0..40)
+            .map(|i| format!("{i} {}\n", if i % 3 == 0 { "on" } else { "off" }))
+            .collect();
+        let new: String = (0..40)
+            .map(|i| format!("{i} {}\n", if i % 3 == 0 { "off" } else { "on" }))
+            .collect();
+        // Rows are told apart: at least a kept and a replaced block for most.
+        let by_row: Vec<Block> = blocks(&old, &new, Words);
+        assert!(by_row.len() > 40, "{} blocks", by_row.len());
+
+        // With little work the search of all the rows at once fails...
+        let little = |_| 40;
+        let mut kept = Vec::new();
+        let mut ids = HashMap::new();
+        let (old_tokens, new_tokens) = (
+            Tokens::new(&old, Words, &mut ids),
+            Tokens::new(&new, Words, &mut ids),
+        );
+        let all = |tokens: &Tokens| (0..tokens.ids.len()).collect::<Vec<_>>();
+        let searched = keep_common(
+            &old_tokens,
+            &new_tokens,
+            &all(&old_tokens),
+            &all(&new_tokens),
+            little,
+            &mut kept,
+        );
+        assert_eq!(searched, Err(myers::TooFar));
+        // ...and the result is the same, found between the anchors.
+        assert_eq!(blocks_within(&old, &new, Words, little), by_row);
     }
 
     #[test]
