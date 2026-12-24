@@ -123,6 +123,107 @@ fn separate_edits_are_found() {
     );
 }
 
+// The cases of diff-match-patch's testDiffMain that need no timeout.
+
+#[test]
+fn dmp_main_simple_insertions_and_deletions() {
+    assert_eq!(
+        diff("abc", "ab123c"),
+        [Diff::Equal("ab"), Diff::Insert("123"), Diff::Equal("c")]
+    );
+    assert_eq!(
+        diff("a123bc", "abc"),
+        [Diff::Equal("a"), Diff::Delete("123"), Diff::Equal("bc")]
+    );
+    assert_eq!(
+        diff("abc", "a123b456c"),
+        [
+            Diff::Equal("a"),
+            Diff::Insert("123"),
+            Diff::Equal("b"),
+            Diff::Insert("456"),
+            Diff::Equal("c")
+        ],
+    );
+    assert_eq!(
+        diff("a123b456c", "abc"),
+        [
+            Diff::Equal("a"),
+            Diff::Delete("123"),
+            Diff::Equal("b"),
+            Diff::Delete("456"),
+            Diff::Equal("c")
+        ],
+    );
+}
+
+#[test]
+fn dmp_main_real_diffs() {
+    assert_eq!(diff("a", "b"), [Diff::Delete("a"), Diff::Insert("b")]);
+    assert_eq!(
+        diff("Apples are a fruit.", "Bananas are also fruit."),
+        [
+            Diff::Delete("Apple"),
+            Diff::Insert("Banana"),
+            Diff::Equal("s are a"),
+            Diff::Insert("lso"),
+            Diff::Equal(" fruit."),
+        ],
+    );
+    assert_eq!(
+        diff("ax\t", "\u{0680}x\0"),
+        [
+            Diff::Delete("a"),
+            Diff::Insert("\u{0680}"),
+            Diff::Equal("x"),
+            Diff::Delete("\t"),
+            Diff::Insert("\0")
+        ],
+    );
+    assert_eq!(
+        diff("1ayb2", "abxab"),
+        [
+            Diff::Delete("1"),
+            Diff::Equal("a"),
+            Diff::Delete("y"),
+            Diff::Equal("b"),
+            Diff::Delete("2"),
+            Diff::Insert("xab"),
+        ],
+    );
+    assert_eq!(
+        diff("abcy", "xaxcxabc"),
+        [Diff::Insert("xaxcx"), Diff::Equal("abc"), Diff::Delete("y")]
+    );
+    assert_eq!(
+        diff(
+            "ABCDa=bcd=efghijklmnopqrsEFGHIJKLMNOefg",
+            "a-bcd-efghijklmnopqrs"
+        ),
+        [
+            Diff::Delete("ABCD"),
+            Diff::Equal("a"),
+            Diff::Delete("="),
+            Diff::Insert("-"),
+            Diff::Equal("bcd"),
+            Diff::Delete("="),
+            Diff::Insert("-"),
+            Diff::Equal("efghijklmnopqrs"),
+            Diff::Delete("EFGHIJKLMNOefg"),
+        ],
+    );
+    assert_eq!(
+        diff("a [[Pennsylvania]] and [[New", " and [[Pennsylvania]]"),
+        [
+            Diff::Insert(" "),
+            Diff::Equal("a"),
+            Diff::Insert("nd"),
+            Diff::Equal(" [[Pennsylvania]]"),
+            Diff::Delete(" and [[New"),
+        ],
+    );
+}
+
 /// The fewest chars any diff of `old` and `new` must delete and insert: the
 /// chars outside a longest common subsequence, found by brute force.
 fn minimal_edit_chars(old: &str, new: &str) -> usize {

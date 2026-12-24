@@ -14,7 +14,9 @@
 //! );
 //! ```
 
+mod cleanup;
 mod diff;
 mod myers;
+mod script;
 
 pub use diff::{Diff, diff};
