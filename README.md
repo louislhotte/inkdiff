@@ -36,7 +36,8 @@ Both guarantee that the edits rebuild `old` and `new` exactly, that no edit is
 empty, that no two consecutive edits are of the same kind, and that no edit
 starts or ends inside a `char`.
 
-The library has no dependencies and no `unsafe` code.
+The library has no dependencies and no `unsafe` code. It needs Rust 1.88 or
+later.
 
 ## How it works
 
