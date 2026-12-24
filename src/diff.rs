@@ -23,14 +23,14 @@ pub enum Diff<'a> {
 /// and `Insert` edits give back `new`. No edit is empty, edits never split a
 /// `char`, and no two consecutive edits are of the same kind.
 ///
-/// This starts from a shortest diff and tidies it as diff-match-patch's
-/// semantic cleanup does: short matches between two larger changes are dropped
-/// in favour of one change, and edits are moved onto word and line boundaries
-/// where that loses nothing.
+/// This starts from a short diff, the shortest one when the texts are close,
+/// and tidies it as diff-match-patch's semantic cleanup does: short matches
+/// between two larger changes are dropped in favour of one change, and edits
+/// are moved onto word and line boundaries where that loses nothing.
 ///
 /// When the texts differ in many places, whole lines are compared first,
 /// then the words of the lines that changed, and only the words that changed
-/// are compared char by char. That keeps large rewrites fast, at the price of
+/// are compared more closely. That keeps large rewrites fast, at the price of
 /// a starting diff that can be slightly longer than the one [`diff_minimal`]
 /// finds.
 ///
