@@ -136,3 +136,60 @@ fn random_small_edits_of_a_longer_text_keep_the_invariants() {
         check_invariants(&old, &new, &diff(&old, &new));
     }
 }
+
+#[test]
+fn texts_with_nothing_in_common_are_one_replacement() {
+    let old = "x".repeat(100_000);
+    let new = "y".repeat(100_000);
+    assert_eq!(diff(&old, &new), [Diff::Delete(&old), Diff::Insert(&new)]);
+}
+
+#[test]
+fn unrelated_texts_do_not_take_time_out_of_proportion_to_their_size() {
+    // A shortest diff of these would take billions of steps to find.
+    let mut rng = Rng(0xA076_1D64_78BD_642F);
+    let letters: Vec<char> = ('a'..='z').collect();
+    let texts: [(String, String); 3] = [
+        // No spaces or lines to hold on to.
+        (
+            rng.text(&letters, 30_000) + &"q".repeat(30_000),
+            rng.text(&letters, 30_000) + &"k".repeat(30_000),
+        ),
+        // Words and lines, none of them shared but by chance.
+        (random_prose(&mut rng, 1_500), random_prose(&mut rng, 1_500)),
+        // The same few lines in two random orders.
+        (
+            shuffled_lines(&mut rng, 2_000),
+            shuffled_lines(&mut rng, 2_000),
+        ),
+    ];
+    for (old, new) in &texts {
+        let start = std::time::Instant::now();
+        let edits = diff(old, new);
+        // Seconds would be far too long already; this only has to tell
+        // "bounded" from "quadratic", in a debug build on a busy machine.
+        assert!(start.elapsed().as_secs() < 60, "took {:?}", start.elapsed());
+        check_invariants(old, new, &edits);
+    }
+}
+
+/// `lines` lines of random lowercase words.
+fn random_prose(rng: &mut Rng, lines: usize) -> String {
+    let letters: Vec<char> = ('a'..='z').collect();
+    let mut text = String::new();
+    for _ in 0..lines {
+        for _ in 0..6 + rng.below(8) {
+            text += &rng.text(&letters, 9);
+            text.push(' ');
+        }
+        text.push('\n');
+    }
+    text
+}
+
+/// `lines` lines drawn at random from a fixed set of 200.
+fn shuffled_lines(rng: &mut Rng, lines: usize) -> String {
+    (0..lines)
+        .map(|_| format!("this is line number {} of the set\n", rng.below(200)))
+        .collect()
+}

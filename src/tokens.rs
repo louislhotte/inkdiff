@@ -42,7 +42,10 @@ pub(crate) struct Block {
 /// Tokens that match only by chance, such as a blank line between two
 /// rewritten passages, do not get a block of their own: they are part of the
 /// replacement around them.
-pub(crate) fn blocks(old: &str, new: &str, unit: Unit) -> Vec<Block> {
+///
+/// `work` is what the search may still spend: see [`myers::diff_within`].
+/// Tokens it did not get to compare are part of a replacement.
+pub(crate) fn blocks(old: &str, new: &str, unit: Unit, work: &mut usize) -> Vec<Block> {
     // The same token gets the same id in both texts.
     let mut ids = HashMap::new();
     let old = Tokens::new(old, unit, &mut ids);
@@ -63,26 +66,24 @@ pub(crate) fn blocks(old: &str, new: &str, unit: Unit) -> Vec<Block> {
     // The tokens to keep, as their positions in the old and the new text.
     let mut kept: Vec<(usize, usize)> = Vec::new();
     let (mut old_at, mut new_at) = (0, 0);
-    myers::diff(
-        &old.ids_at(&old_shared),
-        &new.ids_at(&new_shared),
-        &mut |op, len| {
-            if op == Op::Equal {
-                kept.extend(
-                    old_shared[old_at..old_at + len]
-                        .iter()
-                        .copied()
-                        .zip(new_shared[new_at..].iter().copied()),
-                );
-            }
-            if op != Op::Insert {
-                old_at += len;
-            }
-            if op != Op::Delete {
-                new_at += len;
-            }
-        },
-    );
+    let (old_ids, new_ids) = (old.ids_at(&old_shared), new.ids_at(&new_shared));
+    // If even the first search runs out of work, no token is kept.
+    let _ = myers::diff_within(&old_ids, &new_ids, usize::MAX, work, &mut |op, len| {
+        if op == Op::Equal {
+            kept.extend(
+                old_shared[old_at..old_at + len]
+                    .iter()
+                    .copied()
+                    .zip(new_shared[new_at..].iter().copied()),
+            );
+        }
+        if op != Op::Insert {
+            old_at += len;
+        }
+        if op != Op::Delete {
+            new_at += len;
+        }
+    });
 
     let mut blocks: Vec<Block> = Vec::new();
     // The tokens before these are in a block already.
@@ -248,6 +249,12 @@ impl ByteKind {
 mod tests {
     use super::*;
     use Unit::{Lines, Words};
+
+    /// The blocks found with no limit on the work.
+    fn blocks(old: &str, new: &str, unit: Unit) -> Vec<Block> {
+        let mut work = usize::MAX;
+        super::blocks(old, new, unit, &mut work)
+    }
 
     fn same(old: usize, new: usize) -> Block {
         Block {
