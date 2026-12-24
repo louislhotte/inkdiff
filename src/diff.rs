@@ -34,6 +34,11 @@ pub enum Diff<'a> {
 /// a starting diff that can be slightly longer than the one [`diff_minimal`]
 /// finds.
 ///
+/// The time this takes is in proportion to the size of the texts, however
+/// different they are. Texts with so little in common that this is not enough
+/// to compare all of them get a coarser diff: what was not compared is
+/// reported as replaced.
+///
 /// ```
 /// use inkdiff::{Diff, diff, diff_minimal};
 ///
