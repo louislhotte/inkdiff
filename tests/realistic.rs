@@ -255,3 +255,39 @@ fn a_change_of_indentation_touches_only_the_indentation() {
     assert_eq!((spaces, tabs), (2_000, 2_000));
     assert_eq!(others, [Diff::Insert("+")]);
 }
+
+#[test]
+fn a_table_with_a_value_flipped_on_every_row_is_diffed_row_by_row() {
+    // Every line changes, and the two values are in both texts, so neither
+    // lines nor words can be told apart by being new. The row numbers, which
+    // occur once each, are what the comparison has to hold on to. At this
+    // size the search of all the words at once finds its first split and
+    // then runs out of work.
+    let status = |i: usize, flipped: bool| {
+        if i.is_multiple_of(3) != flipped {
+            "open"
+        } else {
+            "closed"
+        }
+    };
+    let table = |flipped: bool| -> String {
+        (0..3_500)
+            .map(|i| format!("{i},customer {},{}\n", i % 50, status(i, flipped)))
+            .collect()
+    };
+    let (old, new) = (table(false), table(true));
+
+    let edits = diff(&old, &new);
+    let (mut deleted, mut inserted) = (Vec::new(), Vec::new());
+    for edit in &edits {
+        match edit {
+            Diff::Equal(_) => {}
+            Diff::Delete(text) => deleted.push(*text),
+            Diff::Insert(text) => inserted.push(*text),
+        }
+    }
+    let expected =
+        |flipped: bool| -> Vec<&str> { (0..3_500).map(|i| status(i, flipped)).collect() };
+    assert_eq!(deleted, expected(false));
+    assert_eq!(inserted, expected(true));
+}
