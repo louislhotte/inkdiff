@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Pre-commit gate. Checks only what is staged, fails fast, cheapest check first.
+# Bypass in an emergency with `git commit --no-verify` (and say so in the PR).
+set -uo pipefail
+
+fail() { echo "pre-commit: $*" >&2; exit 1; }
+
+# Nothing staged (e.g. `git commit --amend` message-only): nothing to check.
+git diff --cached --quiet && exit 0
+
+# 1. Whitespace errors and leftover conflict markers.
+git diff --cached --check >&2 || fail "whitespace errors or conflict markers (see above)."
+
+# 2. Secrets in added lines.
+secret_re='gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}|AKIA[0-9A-Z]{16}|sk-ant-[A-Za-z0-9_-]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----'
+if git diff --cached -U0 --no-color | grep -E '^\+[^+]' | grep -Eq -- "$secret_re"; then
+  fail "staged changes look like they contain a secret. Unstage it and rotate the credential."
+fi
+
+# 3. Large files (> 1 MB) do not belong in git.
+while IFS= read -r -d '' f; do
+  size="$(git cat-file -s ":$f" 2>/dev/null || echo 0)"
+  (( size > 1048576 )) && fail "$f is $((size / 1024)) KB; keep files under 1 MB."
+done < <(git diff --cached --name-only --diff-filter=AM -z)
+
+# 4. Surgical-change nudge: warn (never block) on sprawling commits.
+changed="$(git diff --cached --numstat | awk '$1 != "-" { n += $1 + $2 } END { print n + 0 }')"
+files="$(git diff --cached --name-only | wc -l | tr -d ' ')"
+if (( changed > 400 || files > 15 )); then
+  echo "pre-commit: warning: $changed lines across $files files. Is this one change? Consider splitting." >&2
+fi
+
+# 5. Rust: format, lint, test. Skipped until there is a crate, or when no Rust is staged.
+root="$(git rev-parse --show-toplevel)"
+if [[ -f "$root/Cargo.toml" ]] && git diff --cached --name-only | grep -Eq '\.rs$|(^|/)Cargo\.(toml|lock)$'; then
+  command -v cargo >/dev/null || fail "cargo not found on PATH."
+  cd "$root" || exit 1
+  cargo fmt --all -- --check || fail "formatting. Run: cargo fmt --all"
+  cargo clippy --all-targets --all-features --quiet -- -D warnings || fail "clippy warnings."
+  cargo test --all-features --quiet || fail "tests failed."
+fi

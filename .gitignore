@@ -22,7 +22,8 @@ yarn-error.log*
 !.env.example
 
 # AI agents / assistants (local state)
-.claude/
+.claude/*
+!.claude/skills/
 .agents/
 .cursor/
 .aider*
