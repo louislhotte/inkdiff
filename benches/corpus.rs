@@ -17,15 +17,20 @@ use std::time::{Duration, Instant};
 /// A diff engine under test: returns the edit size in bytes.
 type Engine = fn(&str, &str) -> usize;
 
-const ENGINES: [(&str, Engine); 4] = [
-    ("inkdiff", inkdiff_edit_size),
+const ENGINES: [(&str, Engine); 5] = [
+    ("inkdiff", |old, new| {
+        inkdiff_edit_size(&inkdiff::diff(old, new))
+    }),
     ("dissimilar", dissimilar_edit_size),
     ("similar (Myers, chars)", similar_edit_size),
     ("diff-match-patch-rs", dmp_edit_size),
+    ("inkdiff (minimal)", |old, new| {
+        inkdiff_edit_size(&inkdiff::diff_minimal(old, new))
+    }),
 ];
 
-fn inkdiff_edit_size(old: &str, new: &str) -> usize {
-    inkdiff::diff(old, new)
+fn inkdiff_edit_size(edits: &[inkdiff::Diff]) -> usize {
+    edits
         .iter()
         .map(|edit| match edit {
             inkdiff::Diff::Equal(_) => 0,

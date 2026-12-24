@@ -19,4 +19,4 @@ mod diff;
 mod myers;
 mod script;
 
-pub use diff::{Diff, diff};
+pub use diff::{Diff, diff, diff_minimal};
