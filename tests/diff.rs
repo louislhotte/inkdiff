@@ -257,3 +257,21 @@ fn short_matches_are_judged_by_their_length_in_chars() {
         ],
     );
 }
+
+#[test]
+fn heavy_edits_of_non_ascii_text_keep_the_invariants() {
+    // Enough edits to go through the line, word and byte comparisons, on
+    // chars of 1 to 4 bytes that share leading and trailing bytes: 'é'/'è',
+    // '€'/'‚', '日'/'本', '😀'/'😁', and whitespace of more than one byte.
+    let alphabet = [
+        'a', 'b', ' ', ' ', '\n', '.', 'é', 'è', '€', '‚', '日', '本', '😀', '😁', '\u{a0}', '“',
+        '”',
+    ];
+    let mut rng = Rng(0xC2B2_AE3D_27D4_EB4F);
+    for round in 0..300 {
+        let old = rng.text(&alphabet, 3_000);
+        let new = rng.edited(&old, &alphabet, 20 + 20 * (round % 20));
+        check_invariants(&old, &new, &diff(&old, &new));
+        check_invariants(&new, &old, &diff(&new, &old));
+    }
+}
