@@ -48,6 +48,21 @@ pub(crate) fn diff_within<T: Eq>(
     recurse(old, new, &mut frontiers, Some(max_d), work, emit)
 }
 
+/// The work a search of inputs with `symbols` symbols in total is worth when
+/// a shortest script is not required.
+///
+/// It is in proportion to the inputs, up to a ceiling, which keeps the time
+/// spent on them in proportion to their size however different they are.
+/// Inputs that need more have so little in common that most of what a full
+/// search would keep is chance. The floor lets any two inputs of a few
+/// hundred symbols be compared in full, which takes no time worth saving.
+pub(crate) fn work_for(symbols: usize) -> usize {
+    const PER_SYMBOL: usize = 1024;
+    const FLOOR: usize = 1 << 16;
+    const CEILING: usize = 1 << 26;
+    symbols.saturating_mul(PER_SYMBOL).clamp(FLOOR, CEILING)
+}
+
 /// The furthest point reached on each diagonal by the forward and the reverse
 /// search. Shared by every sub-problem, and grown as a search widens: a
 /// search that ends after few edits needs little room however long the

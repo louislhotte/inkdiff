@@ -34,10 +34,10 @@ pub enum Diff<'a> {
 /// a starting diff that can be slightly longer than the one [`diff_minimal`]
 /// finds.
 ///
-/// The time this takes is in proportion to the size of the texts, however
-/// different they are. Texts with so little in common that this is not enough
-/// to compare all of them get a coarser diff: what was not compared is
-/// reported as replaced.
+/// The time this takes is at most in proportion to the size of the texts,
+/// however different they are. Where a passage has so little in common with
+/// what replaces it that this is not enough to compare the two in full, the
+/// part not compared is reported as replaced.
 ///
 /// ```
 /// use inkdiff::{Diff, diff, diff_minimal};
@@ -92,32 +92,16 @@ enum Search {
     FastBytes,
 }
 
-/// How many diagonals the searches of [`diff`] may extend per byte of input,
-/// so that the time it takes stays in proportion to the size of the texts
-/// however different they are. Ordinary texts need a fraction of it.
-const WORK_PER_BYTE: usize = 128;
-
-/// The least work [`diff`] allows itself: enough to compare any two texts of
-/// a thousand bytes in full, which takes no time worth saving.
-const MIN_WORK: usize = 1 << 20;
-
 fn script(old: &str, new: &str, search: Search) -> Vec<Edit> {
     let mut builder = Builder::default();
-    let mut work = match search {
-        Search::Exact => usize::MAX,
-        _ => (WORK_PER_BYTE * (old.len() + new.len())).max(MIN_WORK),
-    };
-    push_runs(old, new, search, &mut work, &mut builder);
+    push_runs(old, new, search, &mut builder);
     let mut edits = builder.finish();
     cleanup::merge(&mut edits, old, new);
     edits
 }
 
 /// Pushes the runs of a diff of `old` and `new`.
-///
-/// `work` is what the searches may still spend: see [`myers::diff_within`].
-/// Once it runs out, text not yet compared is pushed as replaced.
-fn push_runs(old: &str, new: &str, search: Search, work: &mut usize, builder: &mut Builder) {
+fn push_runs(old: &str, new: &str, search: Search, builder: &mut Builder) {
     let (head, old, new) = split_common_prefix(old, new);
     let (old, new, tail) = split_common_suffix(old, new);
     builder.push(Op::Equal, head.len());
@@ -129,18 +113,20 @@ fn push_runs(old: &str, new: &str, search: Search, work: &mut usize, builder: &m
             // and comparing by tokens about the length of the texts: allow
             // the first while it is the cheaper one.
             let max_d = (old.len() + new.len()).isqrt();
-            if push_byte_runs(old, new, max_d, work, builder).is_err() {
+            if push_byte_runs(old, new, max_d, usize::MAX, builder).is_err() {
                 let unit = if search == Search::Fast {
                     Unit::Lines
                 } else {
                     Unit::Words
                 };
-                push_token_runs(old, new, unit, work, builder);
+                push_token_runs(old, new, unit, builder);
             }
         }
         Search::FastBytes => {
+            // Words that differ this much have too little in common to be
+            // worth more work than their size warrants.
+            let work = myers::work_for(old.len() + new.len());
             if push_byte_runs(old, new, usize::MAX, work, builder).is_err() {
-                // Out of work.
                 builder.push(Op::Delete, old.len());
                 builder.push(Op::Insert, new.len());
             }
@@ -196,7 +182,7 @@ fn push_byte_runs(
     old: &str,
     new: &str,
     max_d: usize,
-    work: &mut usize,
+    mut work: usize,
     builder: &mut Builder,
 ) -> Result<(), TooFar> {
     // Where the next run starts in `old`.
@@ -205,7 +191,7 @@ fn push_byte_runs(
         old.as_bytes(),
         new.as_bytes(),
         max_d,
-        work,
+        &mut work,
         &mut |op, len| match op {
             Op::Delete => {
                 builder.push(op, len);
@@ -239,9 +225,9 @@ fn push_byte_runs(
 
 /// Pushes the runs of a diff of `old` and `new` found by comparing whole
 /// tokens first, then the tokens that changed more closely.
-fn push_token_runs(old: &str, new: &str, unit: Unit, work: &mut usize, builder: &mut Builder) {
+fn push_token_runs(old: &str, new: &str, unit: Unit, builder: &mut Builder) {
     let (mut old_at, mut new_at) = (0, 0);
-    for block in tokens::blocks(old, new, unit, work) {
+    for block in tokens::blocks(old, new, unit) {
         let old = &old[old_at..old_at + block.old];
         let new = &new[new_at..new_at + block.new];
         old_at += block.old;
@@ -253,13 +239,13 @@ fn push_token_runs(old: &str, new: &str, unit: Unit, work: &mut usize, builder: 
                 Unit::Lines => Search::FastWords,
                 Unit::Words => Search::FastBytes,
             };
-            push_runs(old, new, search, work, builder);
+            push_runs(old, new, search, builder);
         } else if old == new {
             builder.push(Op::Equal, old.len());
         } else {
             // The same lines but for the whitespace around some of them.
             for (old, new) in old.split_inclusive('\n').zip(new.split_inclusive('\n')) {
-                push_runs(old, new, Search::FastBytes, work, builder);
+                push_runs(old, new, Search::FastBytes, builder);
             }
         }
     }

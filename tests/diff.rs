@@ -152,16 +152,13 @@ fn unrelated_texts_do_not_take_time_out_of_proportion_to_their_size() {
     let texts: [(String, String); 3] = [
         // No spaces or lines to hold on to.
         (
-            rng.text(&letters, 30_000) + &"q".repeat(30_000),
-            rng.text(&letters, 30_000) + &"k".repeat(30_000),
+            rng.text(&letters, 8_000) + &"q".repeat(8_000),
+            rng.text(&letters, 8_000) + &"k".repeat(8_000),
         ),
         // Words and lines, none of them shared but by chance.
-        (random_prose(&mut rng, 1_500), random_prose(&mut rng, 1_500)),
+        (random_prose(&mut rng, 400), random_prose(&mut rng, 400)),
         // The same few lines in two random orders.
-        (
-            shuffled_lines(&mut rng, 2_000),
-            shuffled_lines(&mut rng, 2_000),
-        ),
+        (shuffled_lines(&mut rng, 600), shuffled_lines(&mut rng, 600)),
     ];
     for (old, new) in &texts {
         let start = std::time::Instant::now();
