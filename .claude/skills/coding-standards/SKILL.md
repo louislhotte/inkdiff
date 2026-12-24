@@ -71,6 +71,22 @@ Turn the task into a check that can fail, then loop until it passes.
 - `commit-msg` enforces Conventional Commits with a subject of 72 characters or fewer.
 - Do not use `--no-verify` to get past a failing check. Fix the cause. If you truly must bypass, say so in the PR.
 
+## Changing the search or the cleanup
+
+A change to `src/myers.rs`, `src/tokens.rs`, `src/cleanup.rs` or the fallbacks in `src/diff.rs` can alter
+every diff the library returns. Tests passing is not enough to know what it did.
+
+- Run `cargo bench --bench corpus` and `cargo bench --bench corpus -- holdout` before and after, and
+  compare edit bytes and edits, not only speed. Fetch the corpora once with `benches/corpus/fetch.sh` and
+  `benches/corpus/fetch.sh holdout`. If the output changes, say so in the PR and say why it is better.
+- Nothing may be tuned on the held-out corpus. It is there to check choices made on the first one.
+- Run `cargo bench --bench short` when the change touches what every call does.
+- Try inputs the corpora do not have: two unrelated texts, a table with one value changed on every row at
+  several sizes, a large text with small changes all over it. That is where the real problems were found.
+- `diff_minimal()` must stay exactly minimal. `diff()` may give that up for bounded time, and only that.
+- Quote figures from the output of a run. Throughput moves by about 10% between runs: do not report a
+  difference of that size as a gain.
+
 ## Before you commit
 
 1. Does every changed line trace to the request?
