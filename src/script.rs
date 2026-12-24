@@ -66,3 +66,67 @@ impl Builder {
         self.edits
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Op::{Delete, Equal, Insert};
+
+    fn built(runs: &[(Op, usize)]) -> Vec<(Op, usize)> {
+        let mut builder = Builder::default();
+        for &(op, len) in runs {
+            builder.push(op, len);
+        }
+        builder
+            .finish()
+            .iter()
+            .map(|edit| (edit.op, edit.len))
+            .collect()
+    }
+
+    #[test]
+    fn consecutive_runs_of_one_kind_are_merged() {
+        assert_eq!(built(&[(Equal, 1), (Equal, 2)]), [(Equal, 3)]);
+        assert_eq!(built(&[(Delete, 1), (Delete, 2)]), [(Delete, 3)]);
+        assert_eq!(built(&[(Insert, 1), (Insert, 2)]), [(Insert, 3)]);
+    }
+
+    #[test]
+    fn a_deletion_comes_before_the_insertion_that_replaces_it() {
+        assert_eq!(
+            built(&[(Insert, 2), (Delete, 3)]),
+            [(Delete, 3), (Insert, 2)]
+        );
+        // However the runs of one change are interleaved.
+        assert_eq!(
+            built(&[
+                (Equal, 1),
+                (Insert, 1),
+                (Delete, 2),
+                (Insert, 4),
+                (Delete, 8),
+                (Equal, 1)
+            ]),
+            [(Equal, 1), (Delete, 10), (Insert, 5), (Equal, 1)],
+        );
+    }
+
+    #[test]
+    fn empty_runs_are_dropped() {
+        assert_eq!(built(&[]), []);
+        assert_eq!(built(&[(Equal, 0), (Delete, 0), (Insert, 0)]), []);
+        // An empty equality does not separate two changes.
+        assert_eq!(
+            built(&[(Delete, 1), (Equal, 0), (Delete, 1)]),
+            [(Delete, 2)]
+        );
+        // An empty change does not separate two equalities.
+        assert_eq!(built(&[(Equal, 1), (Insert, 0), (Equal, 1)]), [(Equal, 2)]);
+    }
+
+    #[test]
+    fn a_change_at_the_end_is_not_lost() {
+        assert_eq!(built(&[(Equal, 1), (Insert, 2)]), [(Equal, 1), (Insert, 2)]);
+        assert_eq!(built(&[(Delete, 2)]), [(Delete, 2)]);
+    }
+}
