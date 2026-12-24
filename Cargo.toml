@@ -10,3 +10,12 @@ keywords = ["diff", "text", "myers"]
 categories = ["text-processing", "algorithms"]
 
 [dependencies]
+
+[dev-dependencies]
+diff-match-patch-rs = "0.5"
+dissimilar = "1"
+similar = "3"
+
+[[bench]]
+name = "corpus"
+harness = false
