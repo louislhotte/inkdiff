@@ -61,6 +61,25 @@ fn recurse<T: Eq>(
         if !new.is_empty() {
             emit(Op::Insert, new.len());
         }
+    } else if let Some((at, extra)) = find_inside(old, new) {
+        // One input is inside the other: only the text around it changed.
+        let (long, short) = if extra == Op::Delete {
+            (old, new)
+        } else {
+            (new, old)
+        };
+        let after = long.len() - at - short.len();
+        if at > 0 {
+            emit(extra, at);
+        }
+        emit(Op::Equal, short.len());
+        if after > 0 {
+            emit(extra, after);
+        }
+    } else if old.len() == 1 || new.len() == 1 {
+        // A single symbol that is not in the other input.
+        emit(Op::Delete, old.len());
+        emit(Op::Insert, new.len());
     } else if let Some((x, y)) = bisect(old, new, frontiers) {
         recurse(&old[..x], &new[..y], frontiers, emit);
         recurse(&old[x..], &new[y..], frontiers, emit);
@@ -72,6 +91,39 @@ fn recurse<T: Eq>(
     if suffix > 0 {
         emit(Op::Equal, suffix);
     }
+}
+
+/// Looks for the shorter input inside the longer one. Returns where it starts
+/// there, and what the rest of the longer input is: deleted if that is `old`,
+/// inserted if it is `new`.
+fn find_inside<T: Eq>(old: &[T], new: &[T]) -> Option<(usize, Op)> {
+    if old.len() > new.len() {
+        find(old, new).map(|at| (at, Op::Delete))
+    } else {
+        find(new, old).map(|at| (at, Op::Insert))
+    }
+}
+
+/// The position of the first occurrence of `needle` in `haystack`.
+///
+/// This is a plain search with a cap on the work it does, so that inputs full
+/// of near-misses cannot make it quadratic. Past the cap it gives up and
+/// returns `None` even if there is an occurrence: callers only use it to take
+/// a shortcut.
+fn find<T: Eq>(haystack: &[T], needle: &[T]) -> Option<usize> {
+    let (first, rest) = needle.split_first()?;
+    let mut budget = 2 * haystack.len();
+    for at in 0..=haystack.len().checked_sub(needle.len())? {
+        if haystack[at] != *first {
+            continue;
+        }
+        let matched = common_prefix_len(&haystack[at + 1..at + needle.len()], rest);
+        if matched == rest.len() {
+            return Some(at);
+        }
+        budget = budget.checked_sub(matched + 1)?;
+    }
+    None
 }
 
 /// Finds a point `(x, y)` on a shortest edit path from `(0, 0)` to
@@ -272,6 +324,57 @@ mod tests {
         }
         assert_eq!(common_prefix_len(&a, &a), a.len());
         assert_eq!(common_suffix_len(&a, &a), a.len());
+    }
+
+    #[test]
+    fn find_locates_the_first_occurrence() {
+        assert_eq!(find(b"abcabc", b"abc"), Some(0));
+        assert_eq!(find(b"xabcabc", b"abc"), Some(1));
+        assert_eq!(find(b"xxabc", b"abc"), Some(2));
+        assert_eq!(find(b"abc", b"abc"), Some(0));
+        assert_eq!(find(b"abc", b"c"), Some(2));
+        assert_eq!(find(b"abc", b"d"), None);
+        assert_eq!(find(b"ab", b"abc"), None);
+        assert_eq!(find(b"abc", b""), None);
+    }
+
+    #[test]
+    fn find_gives_up_on_too_many_near_misses() {
+        // Every position matches 99 symbols and fails on the last one.
+        let haystack = [b'a'; 10_000];
+        let mut needle = [b'a'; 100];
+        needle[99] = b'b';
+        assert_eq!(find(&haystack, &needle), None);
+        // The occurrence at the very end is past the cap.
+        let mut haystack = haystack.to_vec();
+        haystack.push(b'b');
+        assert_eq!(find(&haystack, &needle), None);
+        // An early one is found.
+        haystack[99] = b'b';
+        assert_eq!(find(&haystack, &needle), Some(0));
+    }
+
+    #[test]
+    fn one_input_inside_the_other() {
+        assert_eq!(
+            script("abc", "xxabcyy"),
+            [(Op::Insert, 2), (Op::Equal, 3), (Op::Insert, 2)]
+        );
+        assert_eq!(
+            script("xxabcyy", "abc"),
+            [(Op::Delete, 2), (Op::Equal, 3), (Op::Delete, 2)]
+        );
+        // The first occurrence is the one kept.
+        assert_eq!(
+            script("ab", "xabyabz"),
+            [(Op::Insert, 1), (Op::Equal, 2), (Op::Insert, 4)]
+        );
+    }
+
+    #[test]
+    fn a_single_symbol_not_in_the_other_input() {
+        assert_eq!(script("x", "abc"), [(Op::Delete, 1), (Op::Insert, 3)]);
+        assert_eq!(script("abc", "x"), [(Op::Delete, 3), (Op::Insert, 1)]);
     }
 
     #[test]
