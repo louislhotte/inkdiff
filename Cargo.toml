@@ -8,6 +8,9 @@ repository = "https://github.com/louislhotte/inkdiff"
 readme = "README.md"
 keywords = ["diff", "text", "myers"]
 categories = ["text-processing", "algorithms"]
+# What goes into the published crate: the library, its tests and benchmarks.
+# Not the repository's tooling, nor anything untracked that happens to be here.
+include = ["/src", "/tests", "/benches", "/README.md", "/LICENSE"]
 
 [dependencies]
 
