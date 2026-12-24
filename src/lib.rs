@@ -15,5 +15,6 @@
 //! ```
 
 mod diff;
+mod myers;
 
 pub use diff::{Diff, diff};

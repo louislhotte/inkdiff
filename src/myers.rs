@@ -1,0 +1,252 @@
+//! Myers' O(ND) difference algorithm with the middle-snake refinement.
+//!
+//! E. Myers, "An O(ND) Difference Algorithm and Its Variations", 1986. The
+//! search follows diff-match-patch's `diff_bisect`: walk a forward path from
+//! the start and a reverse path from the end, one edit at a time, until they
+//! meet; split both inputs there and solve each half the same way.
+
+/// What a run of symbols is: kept, removed or added.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Op {
+    Equal,
+    Delete,
+    Insert,
+}
+
+/// Calls `emit` with the runs of a shortest edit script that turns `old` into
+/// `new`, in order. Run lengths count symbols and are never zero. A change
+/// may come as several runs, with deletions and insertions in either order.
+pub(crate) fn diff<T: Eq>(old: &[T], new: &[T], emit: &mut impl FnMut(Op, usize)) {
+    let mut frontiers = Frontiers::new(old.len() + new.len());
+    recurse(old, new, &mut frontiers, emit);
+}
+
+/// The furthest point reached on each diagonal by the forward and the reverse
+/// search. Allocated once and shared by every sub-problem.
+struct Frontiers {
+    forward: Vec<isize>,
+    reverse: Vec<isize>,
+}
+
+impl Frontiers {
+    /// Room for inputs whose lengths add up to `total`.
+    fn new(total: usize) -> Self {
+        // Diagonals -max_d - 1 ..= max_d + 1, where max_d = ceil(total / 2).
+        let len = total + 4;
+        Frontiers {
+            forward: vec![0; len],
+            reverse: vec![0; len],
+        }
+    }
+}
+
+fn recurse<T: Eq>(
+    old: &[T],
+    new: &[T],
+    frontiers: &mut Frontiers,
+    emit: &mut impl FnMut(Op, usize),
+) {
+    let prefix = common_prefix_len(old, new);
+    let (old, new) = (&old[prefix..], &new[prefix..]);
+    let suffix = common_suffix_len(old, new);
+    let (old, new) = (&old[..old.len() - suffix], &new[..new.len() - suffix]);
+
+    if prefix > 0 {
+        emit(Op::Equal, prefix);
+    }
+    if old.is_empty() || new.is_empty() {
+        if !old.is_empty() {
+            emit(Op::Delete, old.len());
+        }
+        if !new.is_empty() {
+            emit(Op::Insert, new.len());
+        }
+    } else if let Some((x, y)) = bisect(old, new, frontiers) {
+        recurse(&old[..x], &new[..y], frontiers, emit);
+        recurse(&old[x..], &new[y..], frontiers, emit);
+    } else {
+        // Nothing in common.
+        emit(Op::Delete, old.len());
+        emit(Op::Insert, new.len());
+    }
+    if suffix > 0 {
+        emit(Op::Equal, suffix);
+    }
+}
+
+/// Finds a point `(x, y)` on a shortest edit path from `(0, 0)` to
+/// `(old.len(), new.len())`, so that the path can be split there. Returns
+/// `None` when the inputs have nothing in common.
+///
+/// Both inputs must be non-empty and share no prefix or suffix.
+fn bisect<T: Eq>(old: &[T], new: &[T], frontiers: &mut Frontiers) -> Option<(usize, usize)> {
+    let n = old.len() as isize;
+    let m = new.len() as isize;
+    let max_d = (n + m + 1) / 2;
+    // Index of diagonal `k` (x - y for the forward search) in a frontier.
+    let at = |k: isize| (max_d + 1 + k) as usize;
+    let forward = &mut frontiers.forward;
+    let reverse = &mut frontiers.reverse;
+
+    // A frontier holds -1 on diagonals the search has not reached. Earlier
+    // sub-problems leave stale values behind, so the diagonals are reset as
+    // the search widens instead of all at once: that keeps a search that
+    // ends after few edits cheap however long the inputs are.
+    for frontier in [&mut *forward, &mut *reverse] {
+        frontier[at(-1)] = -1;
+        frontier[at(0)] = -1;
+        frontier[at(1)] = 0;
+    }
+
+    let delta = n - m;
+    // The two searches cover the same diagonals shifted by `delta`. When it is
+    // odd they can only meet during a forward step, otherwise during a
+    // reverse step.
+    let front = delta % 2 != 0;
+    // How far each end of the diagonal range has been trimmed after the
+    // search ran off the edge of the grid there.
+    let (mut k1_start, mut k1_end, mut k2_start, mut k2_end) = (0, 0, 0, 0);
+
+    for d in 0..max_d {
+        if d > 0 {
+            for frontier in [&mut *forward, &mut *reverse] {
+                frontier[at(-d - 1)] = -1;
+                frontier[at(d + 1)] = -1;
+            }
+        }
+
+        // Extend the forward path by one edit.
+        let mut k1 = -d + k1_start;
+        while k1 <= d - k1_end {
+            let mut x1 = if k1 == -d || (k1 != d && forward[at(k1 - 1)] < forward[at(k1 + 1)]) {
+                forward[at(k1 + 1)]
+            } else {
+                forward[at(k1 - 1)] + 1
+            };
+            let mut y1 = x1 - k1;
+            if (0..n).contains(&x1) && (0..m).contains(&y1) {
+                let snake = common_prefix_len(&old[x1 as usize..], &new[y1 as usize..]) as isize;
+                x1 += snake;
+                y1 += snake;
+            }
+            forward[at(k1)] = x1;
+            if x1 > n {
+                k1_end += 2;
+            } else if y1 > m {
+                k1_start += 2;
+            } else if front {
+                let k2 = delta - k1;
+                if k2.abs() <= d + 1 && reverse[at(k2)] != -1 {
+                    // Mirror the reverse x onto the forward coordinates.
+                    let x2 = n - reverse[at(k2)];
+                    if x1 >= x2 {
+                        return Some((x1 as usize, y1 as usize));
+                    }
+                }
+            }
+            k1 += 2;
+        }
+
+        // Extend the reverse path by one edit.
+        let mut k2 = -d + k2_start;
+        while k2 <= d - k2_end {
+            let mut x2 = if k2 == -d || (k2 != d && reverse[at(k2 - 1)] < reverse[at(k2 + 1)]) {
+                reverse[at(k2 + 1)]
+            } else {
+                reverse[at(k2 - 1)] + 1
+            };
+            let mut y2 = x2 - k2;
+            if (0..n).contains(&x2) && (0..m).contains(&y2) {
+                let snake = common_suffix_len(&old[..(n - x2) as usize], &new[..(m - y2) as usize])
+                    as isize;
+                x2 += snake;
+                y2 += snake;
+            }
+            reverse[at(k2)] = x2;
+            if x2 > n {
+                k2_end += 2;
+            } else if y2 > m {
+                k2_start += 2;
+            } else if !front {
+                let k1 = delta - k2;
+                if k1.abs() <= d + 1 && forward[at(k1)] != -1 {
+                    let x1 = forward[at(k1)];
+                    let y1 = x1 - k1;
+                    if x1 >= n - x2 {
+                        return Some((x1 as usize, y1 as usize));
+                    }
+                }
+            }
+            k2 += 2;
+        }
+    }
+    None
+}
+
+fn common_prefix_len<T: Eq>(a: &[T], b: &[T]) -> usize {
+    a.iter().zip(b).take_while(|(x, y)| x == y).count()
+}
+
+fn common_suffix_len<T: Eq>(a: &[T], b: &[T]) -> usize {
+    a.iter()
+        .rev()
+        .zip(b.iter().rev())
+        .take_while(|(x, y)| x == y)
+        .count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn script(old: &str, new: &str) -> Vec<(Op, usize)> {
+        let mut runs = Vec::new();
+        diff(old.as_bytes(), new.as_bytes(), &mut |op, len| {
+            runs.push((op, len))
+        });
+        runs
+    }
+
+    #[test]
+    fn bisect_splits_in_the_middle() {
+        // diff-match-patch's testDiffBisect.
+        assert_eq!(
+            script("cat", "map"),
+            [
+                (Op::Delete, 1),
+                (Op::Insert, 1),
+                (Op::Equal, 1),
+                (Op::Delete, 1),
+                (Op::Insert, 1)
+            ],
+        );
+    }
+
+    #[test]
+    fn nothing_in_common() {
+        assert_eq!(script("abc", "xyz"), [(Op::Delete, 3), (Op::Insert, 3)]);
+    }
+
+    #[test]
+    fn trivial_inputs() {
+        assert_eq!(script("", ""), []);
+        assert_eq!(script("abc", "abc"), [(Op::Equal, 3)]);
+        assert_eq!(script("", "abc"), [(Op::Insert, 3)]);
+        assert_eq!(script("abc", ""), [(Op::Delete, 3)]);
+    }
+
+    #[test]
+    fn several_separate_edits() {
+        assert_eq!(
+            script("abcXdefYghi", "abcdefZghi"),
+            [
+                (Op::Equal, 3),
+                (Op::Delete, 1),
+                (Op::Equal, 3),
+                (Op::Insert, 1),
+                (Op::Delete, 1),
+                (Op::Equal, 3)
+            ],
+        );
+    }
+}
