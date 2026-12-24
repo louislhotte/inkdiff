@@ -225,43 +225,53 @@ pub(crate) fn spans(stretches: &[(bool, usize, usize)], old: &str, new: &str) ->
 
 /// Flags each equality that is no longer than the changes before and after it,
 /// counting an equality already flagged as part of the change around it.
+///
+/// diff-match-patch does this by going back to the start of the changes
+/// before an equality each time it flags one, and reading them again. That
+/// takes time in proportion to the square of the number of spans when most
+/// equalities are flagged. This gives the same flags in one pass: the sizes
+/// are summed up front, so no span is read twice.
 pub(crate) fn coincidental_equalities(spans: &[Span]) -> Vec<bool> {
+    // The chars of old and of new text before each span, to get the size of
+    // the changes in any stretch by a subtraction. A flagged equality counts
+    // as deleted and inserted, and a stretch never holds an unflagged one.
+    let mut old_before = Vec::with_capacity(spans.len() + 1);
+    let mut new_before = Vec::with_capacity(spans.len() + 1);
+    let (mut old_chars, mut new_chars) = (0, 0);
+    for span in spans {
+        old_before.push(old_chars);
+        new_before.push(new_chars);
+        old_chars += span.old;
+        new_chars += span.new;
+    }
+    old_before.push(old_chars);
+    new_before.push(new_chars);
+    let changed = |from: usize, to: usize| {
+        (old_before[to] - old_before[from]).max(new_before[to] - new_before[from])
+    };
+
     let mut coincidental = vec![false; spans.len()];
     // The equalities that may still be flagged, by index.
     let mut candidates: Vec<usize> = Vec::new();
-    // The length of the latest equality, and the bytes inserted and deleted
-    // before it and after it.
-    let mut equality = None;
-    let (mut inserted_before, mut deleted_before) = (0, 0);
-    let (mut inserted_after, mut deleted_after) = (0, 0);
-
-    let mut i = 0;
-    while i < spans.len() {
-        let span = &spans[i];
-        i += 1;
-        if span.equal && !coincidental[i - 1] {
-            candidates.push(i - 1);
-            (inserted_before, deleted_before) = (inserted_after, deleted_after);
-            (inserted_after, deleted_after) = (0, 0);
-            equality = Some(span.old);
+    for (i, span) in spans.iter().enumerate() {
+        if span.equal {
+            candidates.push(i);
             continue;
         }
-        inserted_after += span.new;
-        deleted_after += span.old;
-        if equality.is_some_and(|len| {
-            len <= inserted_before.max(deleted_before) && len <= inserted_after.max(deleted_after)
-        }) {
-            let index = candidates
-                .pop()
-                .expect("the latest equality is a candidate");
-            coincidental[index] = true;
-            // The equality before that one now borders a larger change, so
-            // look at it again: resume after the one before it.
+        // A change has just grown: look at the equality before it. Flagging
+        // it merges the changes on both sides of it, which can make the
+        // equality before that one coincidental in turn.
+        while let Some(&equality) = candidates.last() {
+            let previous = candidates
+                .len()
+                .checked_sub(2)
+                .map_or(0, |below| candidates[below] + 1);
+            let len = spans[equality].old;
+            if len > changed(previous, equality) || len > changed(equality + 1, i + 1) {
+                break;
+            }
+            coincidental[equality] = true;
             candidates.pop();
-            i = candidates.last().map_or(0, |&index| index + 1);
-            equality = None;
-            (inserted_before, deleted_before) = (0, 0);
-            (inserted_after, deleted_after) = (0, 0);
         }
     }
     coincidental
@@ -640,6 +650,83 @@ pub(crate) mod tests {
         // 'é' and 'è' share their first byte, '€' and 'Ƭ' their last.
         let diff = [(Delete, "é€"), (Insert, "èƬ")];
         assert_eq!(merged(&diff), owned(&diff));
+    }
+
+    /// The way diff-match-patch flags coincidental equalities, as a reference.
+    fn coincidental_equalities_by_rescanning(spans: &[Span]) -> Vec<bool> {
+        let mut coincidental = vec![false; spans.len()];
+        // The equalities that may still be flagged, by index.
+        let mut candidates: Vec<usize> = Vec::new();
+        // The length of the latest equality, and the bytes inserted and deleted
+        // before it and after it.
+        let mut equality = None;
+        let (mut inserted_before, mut deleted_before) = (0, 0);
+        let (mut inserted_after, mut deleted_after) = (0, 0);
+
+        let mut i = 0;
+        while i < spans.len() {
+            let span = &spans[i];
+            i += 1;
+            if span.equal && !coincidental[i - 1] {
+                candidates.push(i - 1);
+                (inserted_before, deleted_before) = (inserted_after, deleted_after);
+                (inserted_after, deleted_after) = (0, 0);
+                equality = Some(span.old);
+                continue;
+            }
+            inserted_after += span.new;
+            deleted_after += span.old;
+            if equality.is_some_and(|len| {
+                len <= inserted_before.max(deleted_before)
+                    && len <= inserted_after.max(deleted_after)
+            }) {
+                let index = candidates
+                    .pop()
+                    .expect("the latest equality is a candidate");
+                coincidental[index] = true;
+                // The equality before that one now borders a larger change, so
+                // look at it again: resume after the one before it.
+                candidates.pop();
+                i = candidates.last().map_or(0, |&index| index + 1);
+                equality = None;
+                (inserted_before, deleted_before) = (0, 0);
+                (inserted_after, deleted_after) = (0, 0);
+            }
+        }
+        coincidental
+    }
+
+    #[test]
+    fn coincidental_equalities_are_those_diff_match_patch_flags() {
+        // A small deterministic pseudo-random generator (xorshift64).
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut below = |bound: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % bound) as usize
+        };
+        for _ in 0..20_000 {
+            // Changes and equalities in turn, as in a diff, of small sizes so
+            // that many equalities are close to the sizes around them.
+            let mut spans = Vec::new();
+            let mut equal = below(2) == 0;
+            for _ in 0..below(24) {
+                let (old, new) = if equal {
+                    let len = 1 + below(6);
+                    (len, len)
+                } else {
+                    let (old, new) = (below(5), below(5));
+                    (old, if old + new == 0 { 1 } else { new })
+                };
+                spans.push(Span { equal, old, new });
+                equal = !equal;
+            }
+            assert_eq!(
+                coincidental_equalities(&spans),
+                coincidental_equalities_by_rescanning(&spans)
+            );
+        }
     }
 
     fn semantically(diff: &[(Op, &str)]) -> Vec<(Op, String)> {
