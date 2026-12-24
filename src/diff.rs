@@ -92,6 +92,11 @@ enum Search {
     FastBytes,
 }
 
+/// The fewest edits the first search by bytes is allowed in each direction,
+/// however short the texts: a search this small costs less than cutting them
+/// into tokens does.
+const MIN_EDITS: usize = 16;
+
 fn script(old: &str, new: &str, search: Search) -> Vec<Edit> {
     let mut builder = Builder::default();
     push_runs(old, new, search, &mut builder);
@@ -112,7 +117,7 @@ fn push_runs(old: &str, new: &str, search: Search, builder: &mut Builder) {
             // A search by bytes costs about the square of the number of edits
             // and comparing by tokens about the length of the texts: allow
             // the first while it is the cheaper one.
-            let max_d = (old.len() + new.len()).isqrt();
+            let max_d = (old.len() + new.len()).isqrt().max(MIN_EDITS);
             if push_byte_runs(old, new, max_d, usize::MAX, builder).is_err() {
                 let unit = if search == Search::Fast {
                     Unit::Lines
