@@ -16,8 +16,8 @@
 
 mod cleanup;
 mod diff;
-mod lines;
 mod myers;
 mod script;
+mod tokens;
 
 pub use diff::{Diff, diff, diff_minimal};

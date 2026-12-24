@@ -1,7 +1,7 @@
 use crate::cleanup;
-use crate::lines;
 use crate::myers::{self, Op, TooFar};
 use crate::script::{Builder, Edit};
+use crate::tokens::{self, Unit};
 
 /// One edit in a diff: a run of text that is kept, removed or added.
 ///
@@ -28,10 +28,11 @@ pub enum Diff<'a> {
 /// in favour of one change, and edits are moved onto word and line boundaries
 /// where that loses nothing.
 ///
-/// When the texts differ in many places, whole lines are compared first and
-/// only the lines that changed are compared char by char. That keeps large
-/// rewrites fast, at the price of a starting diff that can be slightly longer
-/// than the one [`diff_minimal`] finds.
+/// When the texts differ in many places, whole lines are compared first,
+/// then the words of the lines that changed, and only the words that changed
+/// are compared char by char. That keeps large rewrites fast, at the price of
+/// a starting diff that can be slightly longer than the one [`diff_minimal`]
+/// finds.
 ///
 /// ```
 /// use inkdiff::{Diff, diff, diff_minimal};
@@ -75,9 +76,12 @@ pub fn diff_minimal<'a>(old: &'a str, new: &'a str) -> Vec<Diff<'a>> {
 enum Search {
     /// Find a shortest diff, whatever it costs.
     Exact,
-    /// Fall back to comparing whole lines first when the texts are too
-    /// different for an exact search to be quick.
+    /// Give up on an exact search when the texts are too different for it to
+    /// be quick. Compare them by lines instead, then the lines that changed
+    /// in the same way by words, and only the words that changed by chars.
     Fast,
+    /// The same, starting from words: for lines that are known to differ.
+    FastWords,
 }
 
 fn script(old: &str, new: &str, search: Search) -> Vec<Edit> {
@@ -94,15 +98,26 @@ fn push_runs(old: &str, new: &str, search: Search, builder: &mut Builder) {
     let (old, new, tail) = split_common_suffix(old, new);
     builder.push(Op::Equal, head.len());
 
-    let max_d = match search {
-        Search::Exact => usize::MAX,
-        // An exact search costs about the square of the number of edits and
-        // comparing by lines about the length of the texts: allow the first
-        // while it is the cheaper one.
-        Search::Fast => (old.len() + new.len()).isqrt(),
+    // What to compare by if an exact search turns out to be slow.
+    let fallback = match search {
+        Search::Exact => None,
+        Search::Fast => Some(Unit::Lines),
+        Search::FastWords => Some(Unit::Words),
     };
-    if push_char_runs(old, new, max_d, builder).is_err() {
-        push_line_runs(old, new, builder);
+    match fallback {
+        None => {
+            let unlimited = push_char_runs(old, new, usize::MAX, builder);
+            debug_assert_eq!(unlimited, Ok(()));
+        }
+        Some(unit) => {
+            // An exact search costs about the square of the number of edits
+            // and comparing by tokens about the length of the texts: allow
+            // the first while it is the cheaper one.
+            let max_d = (old.len() + new.len()).isqrt();
+            if push_char_runs(old, new, max_d, builder).is_err() {
+                push_token_runs(old, new, unit, builder);
+            }
+        }
     }
     builder.push(Op::Equal, tail.len());
 }
@@ -136,17 +151,22 @@ fn push_char_runs(old: &str, new: &str, max_d: usize, builder: &mut Builder) -> 
 }
 
 /// Pushes the runs of a diff of `old` and `new` found by comparing whole
-/// lines first, then the lines that changed char by char.
-fn push_line_runs(old: &str, new: &str, builder: &mut Builder) {
+/// tokens first, then the tokens that changed more closely.
+fn push_token_runs(old: &str, new: &str, unit: Unit, builder: &mut Builder) {
     let (mut old_at, mut new_at) = (0, 0);
-    for block in lines::blocks(old, new) {
+    for block in tokens::blocks(old, new, unit) {
         let old = &old[old_at..old_at + block.old];
         let new = &new[new_at..new_at + block.new];
         old_at += block.old;
         new_at += block.new;
         if !block.same {
-            // Some lines replaced by others: compare the two as a whole.
-            push_runs(old, new, Search::Exact, builder);
+            // Some tokens replaced by others: compare the two as a whole,
+            // by smaller tokens if need be.
+            let search = match unit {
+                Unit::Lines => Search::FastWords,
+                Unit::Words => Search::Exact,
+            };
+            push_runs(old, new, search, builder);
         } else if old == new {
             builder.push(Op::Equal, old.len());
         } else {
@@ -251,6 +271,37 @@ mod tests {
             }
         }
         assert_eq!((rebuilt_old, rebuilt_new), (old, new));
+    }
+
+    #[test]
+    fn fast_search_compares_one_long_line_by_words() {
+        // No line feed, and every fifth word replaced: too many edits for the
+        // limited char search, and comparing lines finds a single block.
+        let words: Vec<String> = (0..400).map(|i| format!("word{}", i % 37)).collect();
+        let old = words.join(" ");
+        let new: Vec<String> = words
+            .iter()
+            .enumerate()
+            .map(|(i, word)| {
+                if i % 5 == 0 {
+                    format!("other{i}")
+                } else {
+                    word.clone()
+                }
+            })
+            .collect();
+        let new = new.join(" ");
+
+        let exact = script(&old, &new, Search::Exact);
+        let limit = (old.len() + new.len()).isqrt();
+        assert!(
+            exact.len() > 4 * limit,
+            "too few edits for the fast search to give up on chars"
+        );
+        assert_eq!(
+            edit_bytes(&script(&old, &new, Search::Fast)),
+            edit_bytes(&exact)
+        );
     }
 
     #[test]
