@@ -267,15 +267,22 @@ pub(crate) fn spans(stretches: &[(bool, usize, usize)], old: &str, new: &str) ->
     let mut old_at = 0;
     for (span, &(_, old_len, _)) in spans.iter_mut().zip(stretches) {
         if span.equal {
-            span.old = old[old_at..old_at + old_len]
-                .chars()
-                .take(changed + 1)
-                .count();
+            span.old = chars_up_to(&old[old_at..old_at + old_len], changed + 1);
             span.new = span.old;
         }
         old_at += old_len;
     }
     spans
+}
+
+/// The number of chars of `text`, or `cap` if that is smaller.
+fn chars_up_to(text: &str, cap: usize) -> usize {
+    // A char is at most four bytes, so a text this long has `cap` chars or
+    // more: no need to read it. Otherwise it is short enough to count.
+    if text.len() / 4 >= cap {
+        return cap;
+    }
+    text.chars().count().min(cap)
 }
 
 /// Flags each equality that is no longer than the changes before and after it,
@@ -792,6 +799,20 @@ pub(crate) mod tests {
                 coincidental_equalities_by_rescanning(&spans)
             );
         }
+    }
+
+    #[test]
+    fn chars_are_counted_up_to_a_cap() {
+        assert_eq!(chars_up_to("", 3), 0);
+        assert_eq!(chars_up_to("ab", 3), 2);
+        assert_eq!(chars_up_to("abc", 3), 3);
+        assert_eq!(chars_up_to("abcdefghijklmnop", 3), 3);
+        // Four chars of three bytes: counted, not guessed from the length.
+        assert_eq!(chars_up_to("日本語の", 5), 4);
+        assert_eq!(chars_up_to("日本語の", 4), 4);
+        assert_eq!(chars_up_to("日本語の", 3), 3);
+        assert_eq!(chars_up_to("😀😀😀", 4), 3);
+        assert_eq!(chars_up_to("anything", 0), 0);
     }
 
     fn semantically(diff: &[(Op, &str)]) -> Vec<(Op, String)> {
