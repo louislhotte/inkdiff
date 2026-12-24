@@ -23,6 +23,9 @@ pub(crate) fn merge(edits: &mut Vec<Edit>, old: &str, new: &str) {
 /// Moves the common prefix and suffix of each deletion and its insertion into
 /// the equalities around them, and merges consecutive edits of one kind.
 fn factor_common_affixes(edits: &mut Vec<Edit>, old: &str, new: &str) {
+    if is_factored(edits, old, new) {
+        return;
+    }
     let mut builder = Builder::default();
     let (mut old_at, mut new_at) = (0, 0);
     let mut runs = edits.iter().peekable();
@@ -58,10 +61,56 @@ fn factor_common_affixes(edits: &mut Vec<Edit>, old: &str, new: &str) {
     *edits = builder.finish();
 }
 
+/// Whether `edits` is as [`factor_common_affixes`] would leave it, which most
+/// scripts are: no two consecutive edits of one kind, no insertion before its
+/// deletion, and no deletion that starts or ends with the same char as its
+/// insertion.
+fn is_factored(edits: &[Edit], old: &str, new: &str) -> bool {
+    let (mut old_at, mut new_at) = (0, 0);
+    for (edit, next) in edits
+        .iter()
+        .zip(edits.iter().skip(1).map(Some).chain([None]))
+    {
+        match (edit.op, next.map(|next| next.op)) {
+            (Op::Equal, Some(Op::Equal))
+            | (Op::Delete, Some(Op::Delete))
+            | (Op::Insert, Some(Op::Insert | Op::Delete)) => return false,
+            (Op::Delete, Some(Op::Insert)) => {
+                let deletion = &old[old_at..old_at + edit.len];
+                let insertion = &new[new_at..new_at + next.map_or(0, |next| next.len)];
+                if deletion.chars().next() == insertion.chars().next()
+                    || deletion.chars().next_back() == insertion.chars().next_back()
+                {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+        if edit.op != Op::Insert {
+            old_at += edit.len;
+        }
+        if edit.op != Op::Delete {
+            new_at += edit.len;
+        }
+    }
+    true
+}
+
+/// Whether some edit sits alone between two equalities. Only such an edit
+/// can slide.
+fn has_lone_edit(edits: &[Edit]) -> bool {
+    edits
+        .windows(3)
+        .any(|run| run[0].op == Op::Equal && run[1].op != Op::Equal && run[2].op == Op::Equal)
+}
+
 /// Slides each edit that sits alone between two equalities over one of them
 /// when the text allows it. Returns whether anything moved; the script may
 /// then hold consecutive edits of one kind.
 fn slide_edits(edits: &mut Vec<Edit>, old: &str, new: &str) -> bool {
+    if !has_lone_edit(edits) {
+        return false;
+    }
     let mut moved = false;
     let mut out: Vec<Edit> = Vec::with_capacity(edits.len());
     let (mut old_at, mut new_at) = (0, 0);
@@ -149,6 +198,12 @@ pub(crate) fn semantic(edits: &mut Vec<Edit>, old: &str, new: &str) {
 /// Replaces each equality that is no longer than the changes before and after
 /// it by a deletion and an insertion of its text. Returns whether any was.
 fn eliminate_coincidental_equalities(edits: &mut Vec<Edit>, old: &str, new: &str) -> bool {
+    // Only an equality with a change on each side can be coincidental.
+    let between_changes =
+        |run: &[Edit]| run[0].op != Op::Equal && run[1].op == Op::Equal && run[2].op != Op::Equal;
+    if !edits.windows(3).any(between_changes) {
+        return false;
+    }
     let stretches: Vec<(bool, usize, usize)> = edits
         .iter()
         .map(|edit| match edit.op {
@@ -282,6 +337,9 @@ pub(crate) fn coincidental_equalities(spans: &[Span]) -> Vec<bool> {
 /// `diff_cleanupSemanticLossless`. The script may then hold consecutive edits
 /// of one kind.
 fn align_edits_to_boundaries(edits: &mut Vec<Edit>, old: &str, new: &str) {
+    if !has_lone_edit(edits) {
+        return;
+    }
     let mut out: Vec<Edit> = Vec::with_capacity(edits.len());
     let (mut old_at, mut new_at) = (0, 0);
     let mut i = 0;
@@ -413,6 +471,13 @@ fn boundary_score(one: &str, two: &str) -> u32 {
 /// either, keeps the overlap as an equality. Also merges consecutive edits of
 /// one kind.
 fn split_overlaps(edits: &mut Vec<Edit>, old: &str, new: &str) {
+    // Nothing to split or merge unless two edits follow each other.
+    if !edits
+        .windows(2)
+        .any(|run| run[0].op != Op::Equal && run[1].op != Op::Equal)
+    {
+        return;
+    }
     let mut builder = Builder::default();
     let (mut old_at, mut new_at) = (0, 0);
     let mut runs = edits.iter().peekable();

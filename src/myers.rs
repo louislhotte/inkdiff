@@ -70,12 +70,13 @@ struct Frontiers {
 }
 
 impl Frontiers {
+    /// Frontiers that take no memory until a search needs them: many inputs
+    /// are settled by their common ends alone.
     fn new() -> Self {
-        let radius = 16;
         Frontiers {
-            forward: vec![0; 2 * radius + 1],
-            reverse: vec![0; 2 * radius + 1],
-            radius,
+            forward: Vec::new(),
+            reverse: Vec::new(),
+            radius: 0,
         }
     }
 
@@ -84,8 +85,9 @@ impl Frontiers {
         if radius <= self.radius {
             return;
         }
-        // At least double, so that widening one diagonal at a time is cheap.
-        let radius = radius.max(2 * self.radius);
+        // Start with some room, then at least double, so that widening one
+        // diagonal at a time is cheap.
+        let radius = radius.max(2 * self.radius).max(16);
         let shift = radius - self.radius;
         for frontier in [&mut self.forward, &mut self.reverse] {
             let mut wider = vec![0; 2 * radius + 1];
@@ -215,6 +217,7 @@ fn bisect<T: Eq>(
     // sub-problems leave stale values behind, so the diagonals are reset as
     // the search widens instead of all at once: that keeps a search that
     // ends after few edits cheap however long the inputs are.
+    frontiers.widen(1);
     for frontier in [&mut frontiers.forward, &mut frontiers.reverse] {
         frontier[frontiers.radius - 1] = -1;
         frontier[frontiers.radius] = -1;
