@@ -1,0 +1,16 @@
+# The benchmark corpus: consecutive revisions of real files from public
+# repositories. Each line is: <repository> <pinned commit> <path>.
+# For every line, fetch.sh takes the last 26 revisions of <path> reachable
+# from the pinned commit, which gives 25 old -> new pairs per file.
+https://github.com/rust-lang/book 0dc9b6b273e51160f839868c1b8287a4e4221cec src/ch03-02-data-types.md
+https://github.com/rust-lang/book 0dc9b6b273e51160f839868c1b8287a4e4221cec src/ch04-01-what-is-ownership.md
+https://github.com/rust-lang/book 0dc9b6b273e51160f839868c1b8287a4e4221cec src/ch10-02-traits.md
+https://github.com/rust-lang/cargo 75508e48b607ef099c71f8d8dd618afd1841688a src/cargo/core/compiler/mod.rs
+https://github.com/rust-lang/cargo 75508e48b607ef099c71f8d8dd618afd1841688a src/cargo/core/workspace.rs
+https://github.com/rust-lang/cargo 75508e48b607ef099c71f8d8dd618afd1841688a src/cargo/util/toml/mod.rs
+https://github.com/rust-lang/cargo 75508e48b607ef099c71f8d8dd618afd1841688a src/doc/src/reference/manifest.md
+https://github.com/pallets/flask 49943b5a94413a530761350f04e896f76e8d620e CHANGES.rst
+https://github.com/pallets/flask 49943b5a94413a530761350f04e896f76e8d620e docs/quickstart.rst
+https://github.com/pallets/flask 49943b5a94413a530761350f04e896f76e8d620e src/flask/app.py
+https://github.com/expressjs/express 43fca52d28a422c8be48fd489cbd4f2d6152bab6 History.md
+https://github.com/expressjs/express 43fca52d28a422c8be48fd489cbd4f2d6152bab6 lib/response.js
