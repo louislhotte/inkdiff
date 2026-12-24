@@ -1,0 +1,12 @@
+[package]
+name = "inkdiff"
+version = "0.1.0"
+edition = "2024"
+description = "A high-performance text and rich-text diffing engine"
+license = "Apache-2.0"
+repository = "https://github.com/louislhotte/inkdiff"
+readme = "README.md"
+keywords = ["diff", "text", "myers"]
+categories = ["text-processing", "algorithms"]
+
+[dependencies]
