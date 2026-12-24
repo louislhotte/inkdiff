@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 
-use crate::cleanup::{Span, coincidental_equalities};
+use crate::cleanup::{coincidental_equalities, spans};
 use crate::myers::{self, Op};
 
 /// What a text is cut into.
@@ -46,6 +46,7 @@ pub(crate) struct Block {
 /// `work` is what the search may still spend: see [`myers::diff_within`].
 /// Tokens it did not get to compare are part of a replacement.
 pub(crate) fn blocks(old: &str, new: &str, unit: Unit, work: &mut usize) -> Vec<Block> {
+    let (old_text, new_text) = (old, new);
     // The same token gets the same id in both texts.
     let mut ids = HashMap::new();
     let old = Tokens::new(old, unit, &mut ids);
@@ -123,15 +124,11 @@ pub(crate) fn blocks(old: &str, new: &str, unit: Unit, work: &mut usize) -> Vec<
         (old_done, new_done) = (old_token + 1, new_token + 1);
     }
 
-    let spans: Vec<Span> = blocks
+    let stretches: Vec<_> = blocks
         .iter()
-        .map(|block| Span {
-            equal: block.same,
-            old: block.old,
-            new: block.new,
-        })
+        .map(|block| (block.same, block.old, block.new))
         .collect();
-    let coincidental = coincidental_equalities(&spans);
+    let coincidental = coincidental_equalities(&spans(&stretches, old_text, new_text));
     let mut merged = Vec::new();
     for (block, coincidental) in blocks.into_iter().zip(coincidental) {
         push(

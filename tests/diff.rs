@@ -234,3 +234,29 @@ fn chars_that_share_bytes_are_changed_as_a_whole() {
         ],
     );
 }
+
+#[test]
+fn short_matches_are_judged_by_their_length_in_chars() {
+    // " y " is three chars between changes of two chars each, so it is kept,
+    // although those changes are four bytes each.
+    assert_eq!(
+        diff("x éé y èè z", "x èè y éé z"),
+        [
+            Diff::Equal("x "),
+            Diff::Delete("éé"),
+            Diff::Insert("èè"),
+            Diff::Equal(" y "),
+            Diff::Delete("èè"),
+            Diff::Insert("éé"),
+            Diff::Equal(" z"),
+        ],
+    );
+    assert_eq!(
+        diff("日本語のテキスト", "中国語のテキスト"),
+        [
+            Diff::Delete("日本"),
+            Diff::Insert("中国"),
+            Diff::Equal("語のテキスト")
+        ],
+    );
+}

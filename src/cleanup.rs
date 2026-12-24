@@ -136,7 +136,7 @@ fn slide_edits(edits: &mut Vec<Edit>, old: &str, new: &str) -> bool {
 /// - a deletion whose end is the start of its insertion, or the reverse, keeps
 ///   that overlap as an equality when it is at least half of either.
 pub(crate) fn semantic(edits: &mut Vec<Edit>, old: &str, new: &str) {
-    if eliminate_coincidental_equalities(edits) {
+    if eliminate_coincidental_equalities(edits, old, new) {
         merge(edits, old, new);
     }
     align_edits_to_boundaries(edits, old, new);
@@ -148,15 +148,16 @@ pub(crate) fn semantic(edits: &mut Vec<Edit>, old: &str, new: &str) {
 
 /// Replaces each equality that is no longer than the changes before and after
 /// it by a deletion and an insertion of its text. Returns whether any was.
-fn eliminate_coincidental_equalities(edits: &mut Vec<Edit>) -> bool {
-    let spans: Vec<Span> = edits
+fn eliminate_coincidental_equalities(edits: &mut Vec<Edit>, old: &str, new: &str) -> bool {
+    let stretches: Vec<(bool, usize, usize)> = edits
         .iter()
-        .map(|edit| Span {
-            equal: edit.op == Op::Equal,
-            old: if edit.op == Op::Insert { 0 } else { edit.len },
-            new: if edit.op == Op::Delete { 0 } else { edit.len },
+        .map(|edit| match edit.op {
+            Op::Equal => (true, edit.len, edit.len),
+            Op::Delete => (false, edit.len, 0),
+            Op::Insert => (false, 0, edit.len),
         })
         .collect();
+    let spans = spans(&stretches, old, new);
     let coincidental = coincidental_equalities(&spans);
     if !coincidental.contains(&true) {
         return false;
@@ -174,12 +175,52 @@ fn eliminate_coincidental_equalities(edits: &mut Vec<Edit>) -> bool {
     true
 }
 
-/// A stretch of a diff: an equality or a change, with the bytes of the old and
-/// of the new text it covers.
+/// A stretch of a diff: an equality or a change, with the number of chars of
+/// the old and of the new text it covers.
 pub(crate) struct Span {
     pub(crate) equal: bool,
     pub(crate) old: usize,
     pub(crate) new: usize,
+}
+
+/// Measures the stretches of a diff of `old` and `new`, each given as whether
+/// it is an equality and the bytes of the old and of the new text it covers.
+///
+/// Lengths are compared in chars, as diff-match-patch does, so that text in a
+/// script with long encodings is not taken for more than it is. An equality is
+/// measured only as far as it matters: one longer than all the changes put
+/// together cannot be coincidental, however much longer it is.
+pub(crate) fn spans(stretches: &[(bool, usize, usize)], old: &str, new: &str) -> Vec<Span> {
+    let mut spans = Vec::with_capacity(stretches.len());
+    let mut changed = 0;
+    let (mut old_at, mut new_at) = (0, 0);
+    for &(equal, old_len, new_len) in stretches {
+        let mut span = Span {
+            equal,
+            old: 0,
+            new: 0,
+        };
+        if !equal {
+            span.old = old[old_at..old_at + old_len].chars().count();
+            span.new = new[new_at..new_at + new_len].chars().count();
+            changed += span.old + span.new;
+        }
+        spans.push(span);
+        old_at += old_len;
+        new_at += new_len;
+    }
+    let mut old_at = 0;
+    for (span, &(_, old_len, _)) in spans.iter_mut().zip(stretches) {
+        if span.equal {
+            span.old = old[old_at..old_at + old_len]
+                .chars()
+                .take(changed + 1)
+                .count();
+            span.new = span.old;
+        }
+        old_at += old_len;
+    }
+    spans
 }
 
 /// Flags each equality that is no longer than the changes before and after it,
@@ -383,20 +424,24 @@ fn split_overlaps(edits: &mut Vec<Edit>, old: &str, new: &str) {
         }
         let deletion = &old[old_at..old_at + deleted];
         let insertion = &new[new_at..new_at + inserted];
+        // The overlaps in bytes, then everything in chars to compare them.
         let forward = common_overlap(deletion, insertion);
         let backward = common_overlap(insertion, deletion);
-        let overlap = forward.max(backward);
-        if overlap * 2 < deleted && overlap * 2 < inserted {
+        let chars = |text: &str| text.chars().count();
+        let (forward_chars, backward_chars) =
+            (chars(&insertion[..forward]), chars(&deletion[..backward]));
+        let overlap_chars = forward_chars.max(backward_chars);
+        if overlap_chars * 2 < chars(deletion) && overlap_chars * 2 < chars(insertion) {
             builder.push(Op::Delete, deleted);
             builder.push(Op::Insert, inserted);
-        } else if forward >= backward {
-            builder.push(Op::Delete, deleted - overlap);
-            builder.push(Op::Equal, overlap);
-            builder.push(Op::Insert, inserted - overlap);
+        } else if forward_chars >= backward_chars {
+            builder.push(Op::Delete, deleted - forward);
+            builder.push(Op::Equal, forward);
+            builder.push(Op::Insert, inserted - forward);
         } else {
-            builder.push(Op::Insert, inserted - overlap);
-            builder.push(Op::Equal, overlap);
-            builder.push(Op::Delete, deleted - overlap);
+            builder.push(Op::Insert, inserted - backward);
+            builder.push(Op::Equal, backward);
+            builder.push(Op::Delete, deleted - backward);
         }
         old_at += deleted;
         new_at += inserted;
@@ -648,6 +693,35 @@ pub(crate) mod tests {
             ]),
             owned(&[(Delete, "AB_AB"), (Insert, "1A2_1A2")]),
         );
+    }
+
+    #[test]
+    fn semantic_compares_lengths_in_chars() {
+        // "123" is three chars between changes of two: it stays, although
+        // those changes are four bytes each.
+        let diff = [
+            (Delete, "éé"),
+            (Insert, "èè"),
+            (Equal, "123"),
+            (Delete, "èè"),
+            (Insert, "éé"),
+        ];
+        assert_eq!(semantically(&diff), owned(&diff));
+        // With one char less it goes.
+        assert_eq!(
+            semantically(&[
+                (Delete, "éé"),
+                (Insert, "èè"),
+                (Equal, "12"),
+                (Delete, "èè"),
+                (Insert, "éé")
+            ]),
+            owned(&[(Delete, "éé12èè"), (Insert, "èè12éé")]),
+        );
+        // "€" is one char of the three deleted and the four inserted: less
+        // than half of either, although it is three bytes of five and six.
+        let diff = [(Delete, "ab€"), (Insert, "€wxy")];
+        assert_eq!(semantically(&diff), owned(&diff));
     }
 
     #[test]
