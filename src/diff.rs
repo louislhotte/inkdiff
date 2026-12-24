@@ -79,14 +79,17 @@ pub fn diff_minimal<'a>(old: &'a str, new: &'a str) -> Vec<Diff<'a>> {
 /// How hard to look for the shortest diff.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Search {
-    /// Find a shortest diff by comparing chars.
+    /// Find a diff that deletes and inserts as few chars as can be.
     Exact,
-    /// Give up on an exact search when the texts are too different for it to
-    /// be quick. Compare them by lines instead, then the lines that changed
-    /// in the same way by words, and only the words that changed by chars.
+    /// Give up on a shortest diff when the texts are too different for the
+    /// search to be quick. Compare them by lines instead, then the lines that
+    /// changed in the same way by words, and the words that changed by bytes.
     Fast,
     /// The same, starting from words: for lines that are known to differ.
     FastWords,
+    /// Find a diff that deletes and inserts as few bytes as can be: for words
+    /// that are known to differ.
+    FastBytes,
 }
 
 /// How many diagonals the searches of [`diff`] may extend per byte of input,
@@ -102,7 +105,7 @@ fn script(old: &str, new: &str, search: Search) -> Vec<Edit> {
     let mut builder = Builder::default();
     let mut work = match search {
         Search::Exact => usize::MAX,
-        Search::Fast | Search::FastWords => (WORK_PER_BYTE * (old.len() + new.len())).max(MIN_WORK),
+        _ => (WORK_PER_BYTE * (old.len() + new.len())).max(MIN_WORK),
     };
     push_runs(old, new, search, &mut work, &mut builder);
     let mut edits = builder.finish();
@@ -119,69 +122,119 @@ fn push_runs(old: &str, new: &str, search: Search, work: &mut usize, builder: &m
     let (old, new, tail) = split_common_suffix(old, new);
     builder.push(Op::Equal, head.len());
 
-    // What to compare by if an exact search turns out to be slow.
-    let fallback = match search {
-        Search::Exact => None,
-        Search::Fast => Some(Unit::Lines),
-        Search::FastWords => Some(Unit::Words),
-    };
-    match fallback {
-        None => {
-            if push_char_runs(old, new, usize::MAX, work, builder).is_err() {
-                // Out of work.
-                builder.push(Op::Delete, old.len());
-                builder.push(Op::Insert, new.len());
-            }
-        }
-        Some(unit) => {
-            // An exact search costs about the square of the number of edits
+    match search {
+        Search::Exact => push_char_runs(old, new, builder),
+        Search::Fast | Search::FastWords => {
+            // A search by bytes costs about the square of the number of edits
             // and comparing by tokens about the length of the texts: allow
             // the first while it is the cheaper one.
             let max_d = (old.len() + new.len()).isqrt();
-            if push_char_runs(old, new, max_d, work, builder).is_err() {
+            if push_byte_runs(old, new, max_d, work, builder).is_err() {
+                let unit = if search == Search::Fast {
+                    Unit::Lines
+                } else {
+                    Unit::Words
+                };
                 push_token_runs(old, new, unit, work, builder);
+            }
+        }
+        Search::FastBytes => {
+            if push_byte_runs(old, new, usize::MAX, work, builder).is_err() {
+                // Out of work.
+                builder.push(Op::Delete, old.len());
+                builder.push(Op::Insert, new.len());
             }
         }
     }
     builder.push(Op::Equal, tail.len());
 }
 
-/// Pushes the runs of a shortest diff of `old` and `new`, within the limits
-/// of [`myers::diff_within`].
-fn push_char_runs(
+/// Pushes the runs of a diff of `old` and `new` that deletes and inserts as
+/// few chars as can be.
+fn push_char_runs(old: &str, new: &str, builder: &mut Builder) {
+    let mut unlimited = usize::MAX;
+    let searched = if old.is_ascii() && new.is_ascii() {
+        // One byte per char: diff the bytes directly.
+        myers::diff_within(
+            old.as_bytes(),
+            new.as_bytes(),
+            usize::MAX,
+            &mut unlimited,
+            &mut |op, len| builder.push(op, len),
+        )
+    } else {
+        let old: Vec<char> = old.chars().collect();
+        let new: Vec<char> = new.chars().collect();
+        let (mut old_at, mut new_at) = (0, 0);
+        myers::diff_within(&old, &new, usize::MAX, &mut unlimited, &mut |op, len| {
+            // Turn the run's length in chars into a length in bytes.
+            let chars = match op {
+                Op::Equal | Op::Delete => &old[old_at..old_at + len],
+                Op::Insert => &new[new_at..new_at + len],
+            };
+            if op != Op::Insert {
+                old_at += len;
+            }
+            if op != Op::Delete {
+                new_at += len;
+            }
+            builder.push(op, chars.iter().map(|c| c.len_utf8()).sum());
+        })
+    };
+    debug_assert_eq!(searched, Ok(()));
+}
+
+/// Pushes the runs of a diff of `old` and `new` that deletes and inserts as
+/// few bytes as can be, within the limits of [`myers::diff_within`].
+///
+/// Comparing bytes needs no decoding and no check that the texts are ASCII.
+/// The price is that a diff of bytes can keep some bytes of a char and change
+/// the others, when two different chars share bytes. Such chars are pushed as
+/// changed as a whole, which is why the result can be longer than a shortest
+/// diff by chars.
+fn push_byte_runs(
     old: &str,
     new: &str,
     max_d: usize,
     work: &mut usize,
     builder: &mut Builder,
 ) -> Result<(), TooFar> {
-    if old.is_ascii() && new.is_ascii() {
-        // One byte per char: diff the bytes directly.
-        return myers::diff_within(
-            old.as_bytes(),
-            new.as_bytes(),
-            max_d,
-            work,
-            &mut |op, len| builder.push(op, len),
-        );
-    }
-    let old: Vec<char> = old.chars().collect();
-    let new: Vec<char> = new.chars().collect();
-    let (mut old_at, mut new_at) = (0, 0);
-    myers::diff_within(&old, &new, max_d, work, &mut |op, len| {
-        // Turn the run's length in chars into a length in bytes.
-        let chars = match op {
-            Op::Equal | Op::Delete => &old[old_at..old_at + len],
-            Op::Insert => &new[new_at..new_at + len],
-        };
-        if op != Op::Insert {
-            old_at += len;
-        }
-        if op != Op::Delete {
-            new_at += len;
-        }
-        builder.push(op, chars.iter().map(|c| c.len_utf8()).sum());
-    })
+    // Where the next run starts in `old`.
+    let mut old_at = 0;
+    myers::diff_within(
+        old.as_bytes(),
+        new.as_bytes(),
+        max_d,
+        work,
+        &mut |op, len| match op {
+            Op::Delete => {
+                builder.push(op, len);
+                old_at += len;
+            }
+            Op::Insert => builder.push(op, len),
+            Op::Equal => {
+                // Keep the whole chars of the run. The bytes before its first
+                // char boundary and after its last belong to chars that changed.
+                // Those boundaries are the same in `new`, where the bytes are.
+                let end = old_at + len;
+                let mut first = old_at;
+                while first < end && !old.is_char_boundary(first) {
+                    first += 1;
+                }
+                let mut last = end;
+                while !old.is_char_boundary(last) && last > first {
+                    last -= 1;
+                }
+                let (before, after) = (first - old_at, end - last);
+                builder.push(Op::Delete, before);
+                builder.push(Op::Insert, before);
+                builder.push(Op::Equal, last - first);
+                builder.push(Op::Delete, after);
+                builder.push(Op::Insert, after);
+                old_at = end;
+            }
+        },
+    )
 }
 
 /// Pushes the runs of a diff of `old` and `new` found by comparing whole
@@ -198,7 +251,7 @@ fn push_token_runs(old: &str, new: &str, unit: Unit, work: &mut usize, builder: 
             // by smaller tokens if need be.
             let search = match unit {
                 Unit::Lines => Search::FastWords,
-                Unit::Words => Search::Exact,
+                Unit::Words => Search::FastBytes,
             };
             push_runs(old, new, search, work, builder);
         } else if old == new {
@@ -206,7 +259,7 @@ fn push_token_runs(old: &str, new: &str, unit: Unit, work: &mut usize, builder: 
         } else {
             // The same lines but for the whitespace around some of them.
             for (old, new) in old.split_inclusive('\n').zip(new.split_inclusive('\n')) {
-                push_runs(old, new, Search::Exact, work, builder);
+                push_runs(old, new, Search::FastBytes, work, builder);
             }
         }
     }
