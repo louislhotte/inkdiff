@@ -4,7 +4,7 @@ use crate::script::{Builder, Edit};
 
 /// One edit in a diff: a run of text that is kept, removed or added.
 ///
-/// The text is borrowed from the inputs of [`diff`], so a diff allocates
+/// The text is borrowed from the inputs of the diff, so a diff allocates
 /// nothing beyond the list of edits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Diff<'a> {
@@ -16,15 +16,51 @@ pub enum Diff<'a> {
     Insert(&'a str),
 }
 
-/// Computes the edits that turn `old` into `new`.
+/// Computes the edits that turn `old` into `new`, for showing to people.
 ///
 /// Concatenating the `Equal` and `Delete` edits gives back `old`; the `Equal`
 /// and `Insert` edits give back `new`. No edit is empty, edits never split a
 /// `char`, and no two consecutive edits are of the same kind.
 ///
-/// The diff is minimal: no other diff deletes and inserts fewer `char`s in
-/// total.
+/// This starts from the minimal diff of [`diff_minimal`] and tidies it as
+/// diff-match-patch's semantic cleanup does: short matches between two larger
+/// changes are dropped in favour of one change, and edits are moved onto word
+/// and line boundaries where that loses nothing.
+///
+/// ```
+/// use inkdiff::{Diff, diff, diff_minimal};
+///
+/// // The shortest diff keeps every letter the two words happen to share...
+/// assert_eq!(
+///     diff_minimal("mouse", "sofas"),
+///     [
+///         Diff::Delete("m"),
+///         Diff::Insert("s"),
+///         Diff::Equal("o"),
+///         Diff::Delete("u"),
+///         Diff::Insert("fa"),
+///         Diff::Equal("s"),
+///         Diff::Delete("e"),
+///     ],
+/// );
+/// // ...which is harder to read than replacing the word.
+/// assert_eq!(diff("mouse", "sofas"), [Diff::Delete("mouse"), Diff::Insert("sofas")]);
+/// ```
 pub fn diff<'a>(old: &'a str, new: &'a str) -> Vec<Diff<'a>> {
+    let mut edits = minimal_script(old, new);
+    cleanup::semantic(&mut edits, old, new);
+    with_text(&edits, old, new)
+}
+
+/// Computes a shortest list of edits that turns `old` into `new`.
+///
+/// The edits have the same properties as those of [`diff`], and no other diff
+/// deletes and inserts fewer `char`s in total.
+pub fn diff_minimal<'a>(old: &'a str, new: &'a str) -> Vec<Diff<'a>> {
+    with_text(&minimal_script(old, new), old, new)
+}
+
+fn minimal_script(old: &str, new: &str) -> Vec<Edit> {
     let mut builder = Builder::default();
     let (head, old_middle, new_middle) = split_common_prefix(old, new);
     let (old_middle, new_middle, tail) = split_common_suffix(old_middle, new_middle);
@@ -60,7 +96,7 @@ pub fn diff<'a>(old: &'a str, new: &'a str) -> Vec<Diff<'a>> {
 
     let mut edits = builder.finish();
     cleanup::merge(&mut edits, old, new);
-    with_text(&edits, old, new)
+    edits
 }
 
 /// Pairs each run of a script with its text.

@@ -126,6 +126,298 @@ fn slide_edits(edits: &mut Vec<Edit>, old: &str, new: &str) -> bool {
     moved
 }
 
+/// Trades minimality for readability, as diff-match-patch's
+/// `diff_cleanupSemantic`:
+///
+/// - an equality no longer than the changes on both sides of it is coincidental
+///   and becomes part of one larger change;
+/// - an edit that can slide sideways is put where it lines up best with word
+///   and line boundaries;
+/// - a deletion whose end is the start of its insertion, or the reverse, keeps
+///   that overlap as an equality when it is at least half of either.
+pub(crate) fn semantic(edits: &mut Vec<Edit>, old: &str, new: &str) {
+    if eliminate_coincidental_equalities(edits) {
+        merge(edits, old, new);
+    }
+    align_edits_to_boundaries(edits, old, new);
+    split_overlaps(edits, old, new);
+    // Splitting an overlap can leave an edit free to slide, or a deletion and
+    // its insertion with a common end.
+    merge(edits, old, new);
+}
+
+/// Replaces each equality that is no longer than the changes before and after
+/// it by a deletion and an insertion of its text. Returns whether any was.
+fn eliminate_coincidental_equalities(edits: &mut Vec<Edit>) -> bool {
+    // An eliminated equality stays in place, flagged, and from then on counts
+    // as a deletion and an insertion of its length.
+    let mut eliminated = vec![false; edits.len()];
+    // The equalities that may still be eliminated, by index.
+    let mut candidates: Vec<usize> = Vec::new();
+    // The length of the latest equality, and the bytes inserted and deleted
+    // before it and after it.
+    let mut equality = None;
+    let (mut inserted_before, mut deleted_before) = (0, 0);
+    let (mut inserted_after, mut deleted_after) = (0, 0);
+
+    let mut i = 0;
+    while i < edits.len() {
+        let Edit { op, len } = edits[i];
+        i += 1;
+        if op == Op::Equal && !eliminated[i - 1] {
+            candidates.push(i - 1);
+            (inserted_before, deleted_before) = (inserted_after, deleted_after);
+            (inserted_after, deleted_after) = (0, 0);
+            equality = Some(len);
+            continue;
+        }
+        if op != Op::Delete {
+            inserted_after += len;
+        }
+        if op != Op::Insert {
+            deleted_after += len;
+        }
+        if equality.is_some_and(|len| {
+            len <= inserted_before.max(deleted_before) && len <= inserted_after.max(deleted_after)
+        }) {
+            let index = candidates
+                .pop()
+                .expect("the latest equality is a candidate");
+            eliminated[index] = true;
+            // The equality before that one now borders a larger change, so
+            // look at it again: resume after the one before it.
+            candidates.pop();
+            i = candidates.last().map_or(0, |&index| index + 1);
+            equality = None;
+            (inserted_before, deleted_before) = (0, 0);
+            (inserted_after, deleted_after) = (0, 0);
+        }
+    }
+
+    if !eliminated.contains(&true) {
+        return false;
+    }
+    let mut builder = Builder::default();
+    for (edit, &eliminated) in edits.iter().zip(&eliminated) {
+        if eliminated {
+            builder.push(Op::Delete, edit.len);
+            builder.push(Op::Insert, edit.len);
+        } else {
+            builder.push(edit.op, edit.len);
+        }
+    }
+    *edits = builder.finish();
+    true
+}
+
+/// Slides each edit that sits alone between two equalities to the position
+/// where its ends fall on the most natural boundaries, as diff-match-patch's
+/// `diff_cleanupSemanticLossless`. The script may then hold consecutive edits
+/// of one kind.
+fn align_edits_to_boundaries(edits: &mut Vec<Edit>, old: &str, new: &str) {
+    let mut out: Vec<Edit> = Vec::with_capacity(edits.len());
+    let (mut old_at, mut new_at) = (0, 0);
+    let mut i = 0;
+    while i < edits.len() {
+        let Edit { op, len } = edits[i];
+        i += 1;
+        if op == Op::Equal {
+            out.push(Edit { op, len });
+            old_at += len;
+            new_at += len;
+            continue;
+        }
+        let (text, at) = if op == Op::Delete {
+            (old, old_at)
+        } else {
+            (new, new_at)
+        };
+        let before = match out.last() {
+            Some(Edit { op: Op::Equal, len }) => *len,
+            _ => 0,
+        };
+        let after = match edits.get(i) {
+            Some(Edit { op: Op::Equal, len }) => *len,
+            _ => 0,
+        };
+        let mut shift = 0;
+        if before > 0 && after > 0 {
+            let best = best_edit_start(text, at - before, at, at + len, at + len + after);
+            if best != at {
+                // Grow one equality and shrink the other by the shift.
+                if best == at - before {
+                    out.pop();
+                } else {
+                    out.last_mut().expect("there is an equality before").len = best - (at - before);
+                }
+                if best == at + after {
+                    i += 1;
+                } else {
+                    edits[i].len = at + after - best;
+                }
+                shift = best as isize - at as isize;
+            }
+        }
+        out.push(Edit { op, len });
+        old_at = old_at.wrapping_add_signed(shift);
+        new_at = new_at.wrapping_add_signed(shift);
+        *(if op == Op::Delete {
+            &mut old_at
+        } else {
+            &mut new_at
+        }) += len;
+    }
+    *edits = out;
+}
+
+/// Where an edit should start, among the positions it can slide to.
+///
+/// The edit is `text[edit_start..edit_end]`, with the equality before it
+/// starting at `start` and the one after it ending at `end`.
+fn best_edit_start(
+    text: &str,
+    start: usize,
+    edit_start: usize,
+    edit_end: usize,
+    end: usize,
+) -> usize {
+    let len = edit_end - edit_start;
+    let score = |at: usize| {
+        boundary_score(&text[start..at], &text[at..at + len])
+            + boundary_score(&text[at..at + len], &text[at + len..end])
+    };
+
+    // First slide the edit as far left as it goes...
+    let (_, _, common) = split_common_suffix(&text[start..edit_start], &text[edit_start..edit_end]);
+    let mut at = edit_start - common.len();
+    // ...then step right one char at a time, looking for the best fit.
+    let mut best = at;
+    let mut best_score = score(at);
+    while let (Some(first), Some(next)) = (
+        text[at..].chars().next(),
+        text[at + len..end].chars().next(),
+    ) && first == next
+    {
+        at += first.len_utf8();
+        let score = score(at);
+        // `>=` prefers trailing over leading whitespace in an edit.
+        if score >= best_score {
+            best = at;
+            best_score = score;
+        }
+    }
+    best
+}
+
+/// How natural a place to split the boundary between `one` and `two` is, from
+/// 0 (inside a word) to 6 (at an end of the text).
+fn boundary_score(one: &str, two: &str) -> u32 {
+    let (Some(last), Some(first)) = (one.chars().next_back(), two.chars().next()) else {
+        return 6;
+    };
+    // Unlike diff-match-patch, letters and digits of any script count as
+    // part of a word, so `é` is not taken for punctuation.
+    let punctuation = |c: char| !c.is_alphanumeric();
+    let line_break = |c: char| c == '\n' || c == '\r';
+    let blank_line = one.ends_with("\n\n")
+        || one.ends_with("\n\r\n")
+        || ["\n\n", "\n\r\n", "\r\n\n", "\r\n\r\n"]
+            .iter()
+            .any(|blank| two.starts_with(blank));
+
+    if blank_line {
+        5
+    } else if line_break(last) || line_break(first) {
+        4
+    } else if punctuation(last) && !last.is_whitespace() && first.is_whitespace() {
+        // The end of a sentence.
+        3
+    } else if last.is_whitespace() || first.is_whitespace() {
+        2
+    } else if punctuation(last) || punctuation(first) {
+        1
+    } else {
+        0
+    }
+}
+
+/// Where a deletion ends with the text its insertion starts with, or starts
+/// with the text its insertion ends with, and that overlap is at least half of
+/// either, keeps the overlap as an equality. Also merges consecutive edits of
+/// one kind.
+fn split_overlaps(edits: &mut Vec<Edit>, old: &str, new: &str) {
+    let mut builder = Builder::default();
+    let (mut old_at, mut new_at) = (0, 0);
+    let mut runs = edits.iter().peekable();
+    while let Some(edit) = runs.next() {
+        if edit.op == Op::Equal {
+            builder.push(Op::Equal, edit.len);
+            old_at += edit.len;
+            new_at += edit.len;
+            continue;
+        }
+        let (mut deleted, mut inserted) = (0, 0);
+        let mut change = Some(edit);
+        while let Some(edit) = change {
+            match edit.op {
+                Op::Delete => deleted += edit.len,
+                _ => inserted += edit.len,
+            }
+            change = runs.next_if(|next| next.op != Op::Equal);
+        }
+        let deletion = &old[old_at..old_at + deleted];
+        let insertion = &new[new_at..new_at + inserted];
+        let forward = common_overlap(deletion, insertion);
+        let backward = common_overlap(insertion, deletion);
+        let overlap = forward.max(backward);
+        if overlap * 2 < deleted && overlap * 2 < inserted {
+            builder.push(Op::Delete, deleted);
+            builder.push(Op::Insert, inserted);
+        } else if forward >= backward {
+            builder.push(Op::Delete, deleted - overlap);
+            builder.push(Op::Equal, overlap);
+            builder.push(Op::Insert, inserted - overlap);
+        } else {
+            builder.push(Op::Insert, inserted - overlap);
+            builder.push(Op::Equal, overlap);
+            builder.push(Op::Delete, deleted - overlap);
+        }
+        old_at += deleted;
+        new_at += inserted;
+    }
+    *edits = builder.finish();
+}
+
+/// The length in bytes of the longest suffix of `a` that is a prefix of `b`.
+fn common_overlap(a: &str, b: &str) -> usize {
+    let max = a.len().min(b.len());
+    let (a_bytes, b_bytes) = (a.as_bytes(), b.as_bytes());
+    let mut best = 0;
+    let mut len = 1;
+    loop {
+        // An overlap is whole chars: try only suffixes that start on one.
+        while len <= max && !a.is_char_boundary(a.len() - len) {
+            len += 1;
+        }
+        if len > max {
+            return best;
+        }
+        // Any longer overlap contains this suffix, so jump to where it first
+        // occurs in `b` (diff-match-patch's `diff_commonOverlap_`).
+        let Some(found) = b.find(&a[a.len() - len..]) else {
+            return best;
+        };
+        len += found;
+        if len > max {
+            return best;
+        }
+        if found == 0 || a_bytes[a.len() - len..] == b_bytes[..len] {
+            best = len;
+            len += 1;
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -287,5 +579,204 @@ pub(crate) mod tests {
         // 'é' and 'è' share their first byte, '€' and 'Ƭ' their last.
         let diff = [(Delete, "é€"), (Insert, "èƬ")];
         assert_eq!(merged(&diff), owned(&diff));
+    }
+
+    fn semantically(diff: &[(Op, &str)]) -> Vec<(Op, String)> {
+        rewrite(diff, semantic)
+    }
+
+    // The cases of diff-match-patch's testDiffCleanupSemantic.
+
+    #[test]
+    fn semantic_keeps_equalities_longer_than_their_neighbours() {
+        assert_eq!(semantically(&[]), []);
+        let diff = [(Delete, "ab"), (Insert, "cd"), (Equal, "12"), (Delete, "e")];
+        assert_eq!(semantically(&diff), owned(&diff));
+        let diff = [
+            (Delete, "abc"),
+            (Insert, "ABC"),
+            (Equal, "1234"),
+            (Delete, "wxyz"),
+        ];
+        assert_eq!(semantically(&diff), owned(&diff));
+    }
+
+    #[test]
+    fn semantic_eliminates_coincidental_equalities() {
+        assert_eq!(
+            semantically(&[(Delete, "a"), (Equal, "b"), (Delete, "c")]),
+            owned(&[(Delete, "abc"), (Insert, "b")]),
+        );
+        // Eliminating one equality makes the one before it coincidental too.
+        assert_eq!(
+            semantically(&[
+                (Delete, "ab"),
+                (Equal, "cd"),
+                (Delete, "e"),
+                (Equal, "f"),
+                (Insert, "g")
+            ]),
+            owned(&[(Delete, "abcdef"), (Insert, "cdfg")]),
+        );
+        assert_eq!(
+            semantically(&[
+                (Insert, "1"),
+                (Equal, "A"),
+                (Delete, "B"),
+                (Insert, "2"),
+                (Equal, "_"),
+                (Insert, "1"),
+                (Equal, "A"),
+                (Delete, "B"),
+                (Insert, "2"),
+            ]),
+            owned(&[(Delete, "AB_AB"), (Insert, "1A2_1A2")]),
+        );
+    }
+
+    #[test]
+    fn semantic_aligns_edits_to_word_boundaries() {
+        assert_eq!(
+            semantically(&[(Equal, "The c"), (Delete, "ow and the c"), (Equal, "at.")]),
+            owned(&[(Equal, "The "), (Delete, "cow and the "), (Equal, "cat.")]),
+        );
+    }
+
+    #[test]
+    fn semantic_splits_overlaps() {
+        let diff = [(Delete, "abcxx"), (Insert, "xxdef")];
+        assert_eq!(semantically(&diff), owned(&diff));
+        assert_eq!(
+            semantically(&[(Delete, "abcxxx"), (Insert, "xxxdef")]),
+            owned(&[(Delete, "abc"), (Equal, "xxx"), (Insert, "def")]),
+        );
+        assert_eq!(
+            semantically(&[(Delete, "xxxabc"), (Insert, "defxxx")]),
+            owned(&[(Insert, "def"), (Equal, "xxx"), (Delete, "abc")]),
+        );
+        assert_eq!(
+            semantically(&[
+                (Delete, "abcd1212"),
+                (Insert, "1212efghi"),
+                (Equal, "----"),
+                (Delete, "A3"),
+                (Insert, "3BC"),
+            ]),
+            owned(&[
+                (Delete, "abcd"),
+                (Equal, "1212"),
+                (Insert, "efghi"),
+                (Equal, "----"),
+                (Delete, "A"),
+                (Equal, "3"),
+                (Insert, "BC"),
+            ]),
+        );
+    }
+
+    fn aligned(diff: &[(Op, &str)]) -> Vec<(Op, String)> {
+        rewrite(diff, align_edits_to_boundaries)
+    }
+
+    // The cases of diff-match-patch's testDiffCleanupSemanticLossless.
+
+    #[test]
+    fn align_prefers_blank_lines_then_line_breaks() {
+        assert_eq!(aligned(&[]), []);
+        assert_eq!(
+            aligned(&[
+                (Equal, "AAA\r\n\r\nBBB"),
+                (Insert, "\r\nDDD\r\n\r\nBBB"),
+                (Equal, "\r\nEEE")
+            ]),
+            owned(&[
+                (Equal, "AAA\r\n\r\n"),
+                (Insert, "BBB\r\nDDD\r\n\r\n"),
+                (Equal, "BBB\r\nEEE")
+            ]),
+        );
+        assert_eq!(
+            aligned(&[
+                (Equal, "AAA\r\nBBB"),
+                (Insert, " DDD\r\nBBB"),
+                (Equal, " EEE")
+            ]),
+            owned(&[
+                (Equal, "AAA\r\n"),
+                (Insert, "BBB DDD\r\n"),
+                (Equal, "BBB EEE")
+            ]),
+        );
+    }
+
+    #[test]
+    fn align_prefers_word_and_punctuation_boundaries() {
+        assert_eq!(
+            aligned(&[(Equal, "The c"), (Insert, "ow and the c"), (Equal, "at.")]),
+            owned(&[(Equal, "The "), (Insert, "cow and the "), (Equal, "cat.")]),
+        );
+        assert_eq!(
+            aligned(&[(Equal, "The-c"), (Insert, "ow-and-the-c"), (Equal, "at.")]),
+            owned(&[(Equal, "The-"), (Insert, "cow-and-the-"), (Equal, "cat.")]),
+        );
+        assert_eq!(
+            aligned(&[
+                (Equal, "The xxx. The "),
+                (Insert, "zzz. The "),
+                (Equal, "yyy.")
+            ]),
+            owned(&[
+                (Equal, "The xxx."),
+                (Insert, " The zzz."),
+                (Equal, " The yyy.")
+            ]),
+        );
+    }
+
+    #[test]
+    fn align_slides_an_edit_to_either_end() {
+        assert_eq!(
+            aligned(&[(Equal, "a"), (Delete, "a"), (Equal, "ax")]),
+            owned(&[(Delete, "a"), (Equal, "aax")]),
+        );
+        assert_eq!(
+            aligned(&[(Equal, "xa"), (Delete, "a"), (Equal, "a")]),
+            owned(&[(Equal, "xaa"), (Delete, "a")]),
+        );
+    }
+
+    #[test]
+    fn align_slides_by_whole_chars() {
+        // Sliding left over "é " puts the edit at the very start.
+        assert_eq!(
+            aligned(&[(Equal, "é "), (Insert, "né "), (Equal, "x")]),
+            owned(&[(Insert, "é n"), (Equal, "é x")]),
+        );
+        // Sliding right over " " ends the edit on a word boundary.
+        assert_eq!(
+            aligned(&[(Equal, "aé"), (Insert, " bé"), (Equal, " c")]),
+            owned(&[(Equal, "aé "), (Insert, "bé "), (Equal, "c")]),
+        );
+    }
+
+    // The cases of diff-match-patch's testDiffCommonOverlap.
+
+    #[test]
+    fn common_overlap_lengths() {
+        assert_eq!(common_overlap("", "abcd"), 0);
+        assert_eq!(common_overlap("abc", "abcd"), 3);
+        assert_eq!(common_overlap("123456", "abcd"), 0);
+        assert_eq!(common_overlap("123456xxx", "xxxabcd"), 3);
+        // Some overly clever languages (C#) may treat ligatures as equal to
+        // their component letters. E.g. U+FB01 == 'fi'.
+        assert_eq!(common_overlap("fi", "\u{fb01}i"), 0);
+    }
+
+    #[test]
+    fn common_overlap_is_whole_chars() {
+        // '€' (E2 82 AC) ends with the bytes of nothing that starts "¬" (C2 AC).
+        assert_eq!(common_overlap("a€", "¬b"), 0);
+        assert_eq!(common_overlap("a€é", "€éb"), 5);
+        assert_eq!(common_overlap("xééé", "éééé"), 6);
     }
 }
