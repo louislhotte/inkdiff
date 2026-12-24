@@ -48,24 +48,79 @@ pub(crate) fn blocks(old: &str, new: &str, unit: Unit) -> Vec<Block> {
     let old = Tokens::new(old, unit, &mut ids);
     let new = Tokens::new(new, unit, &mut ids);
 
-    let mut blocks: Vec<Block> = Vec::new();
+    // A token that is in one text only cannot be kept: leave those out of
+    // the search. Texts with little in common are then quick to compare.
+    let mut seen = vec![0u8; ids.len()];
+    for &id in &old.ids {
+        seen[id as usize] |= 1;
+    }
+    for &id in &new.ids {
+        seen[id as usize] |= 2;
+    }
+    let old_shared = old.shared(&seen);
+    let new_shared = new.shared(&seen);
+
+    // The tokens to keep, as their positions in the old and the new text.
+    let mut kept: Vec<(usize, usize)> = Vec::new();
     let (mut old_at, mut new_at) = (0, 0);
-    myers::diff(&old.ids, &new.ids, &mut |op, len| {
-        let mut block = Block {
-            same: op == Op::Equal,
-            old: 0,
-            new: 0,
-        };
-        if op != Op::Insert {
-            block.old = old.ends[old_at + len] - old.ends[old_at];
-            old_at += len;
+    myers::diff(
+        &old.ids_at(&old_shared),
+        &new.ids_at(&new_shared),
+        &mut |op, len| {
+            if op == Op::Equal {
+                kept.extend(
+                    old_shared[old_at..old_at + len]
+                        .iter()
+                        .copied()
+                        .zip(new_shared[new_at..].iter().copied()),
+                );
+            }
+            if op != Op::Insert {
+                old_at += len;
+            }
+            if op != Op::Delete {
+                new_at += len;
+            }
+        },
+    );
+
+    let mut blocks: Vec<Block> = Vec::new();
+    // The tokens before these are in a block already.
+    let (mut old_done, mut new_done) = (0, 0);
+    // The end of both texts stands in for a last kept token.
+    let end = (old.ids.len(), new.ids.len());
+    for (old_token, new_token) in kept.into_iter().chain([end]) {
+        // Whatever lies between two kept tokens is replaced.
+        let (old_gap, new_gap) = (
+            old.bytes(old_done..old_token),
+            new.bytes(new_done..new_token),
+        );
+        if old_gap > 0 || new_gap > 0 {
+            push(
+                &mut blocks,
+                Block {
+                    same: false,
+                    old: old_gap,
+                    new: new_gap,
+                },
+            );
         }
-        if op != Op::Delete {
-            block.new = new.ends[new_at + len] - new.ends[new_at];
-            new_at += len;
+        if (old_token, new_token) != end {
+            let (old, new) = (
+                old.bytes(old_token..old_token + 1),
+                new.bytes(new_token..new_token + 1),
+            );
+            push(
+                &mut blocks,
+                Block {
+                    same: true,
+                    old,
+                    new,
+                },
+            );
         }
-        push(&mut blocks, block);
-    });
+        (old_done, new_done) = (old_token + 1, new_token + 1);
+    }
 
     let spans: Vec<Span> = blocks
         .iter()
@@ -109,6 +164,23 @@ struct Tokens {
 }
 
 impl Tokens {
+    /// The positions of the tokens that `seen` says are in both texts.
+    fn shared(&self, seen: &[u8]) -> Vec<usize> {
+        (0..self.ids.len())
+            .filter(|&at| seen[self.ids[at] as usize] == 3)
+            .collect()
+    }
+
+    /// The ids of the tokens at `positions`.
+    fn ids_at(&self, positions: &[usize]) -> Vec<u32> {
+        positions.iter().map(|&at| self.ids[at]).collect()
+    }
+
+    /// The length in bytes of a range of tokens.
+    fn bytes(&self, tokens: std::ops::Range<usize>) -> usize {
+        self.ends[tokens.end] - self.ends[tokens.start]
+    }
+
     /// Cuts `text` into tokens, giving every distinct token an id in `ids`.
     fn new<'a>(text: &'a str, unit: Unit, ids: &mut HashMap<&'a str, u32>) -> Self {
         let mut tokens = Tokens {
@@ -265,6 +337,31 @@ mod tests {
         assert_eq!(
             blocks("aaaa same_word bbbb", "xxxx same_word yyyy", Words),
             [replaced(4, 4), same(11, 11), replaced(4, 4)],
+        );
+    }
+
+    #[test]
+    fn texts_with_no_token_in_common_are_one_replacement() {
+        assert_eq!(blocks("a\nb\nc\n", "x\ny\n", Lines), [replaced(6, 4)]);
+        assert_eq!(blocks("a\nb\nc\n", "", Lines), [replaced(6, 0)]);
+    }
+
+    #[test]
+    fn tokens_found_in_one_text_only_surround_the_kept_ones() {
+        // Only "kept one" and "kept two" are in both texts.
+        assert_eq!(
+            blocks(
+                "old 1\nkept one\nold 2\nold 3\nkept two\n",
+                "kept one\nnew 1\nkept two\nnew 2\n",
+                Lines
+            ),
+            [
+                replaced(6, 0),
+                same(9, 9),
+                replaced(12, 6),
+                same(9, 9),
+                replaced(0, 6)
+            ],
         );
     }
 
