@@ -1,0 +1,438 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Review</title>
+<style>
+/* Files down the left, one card per file. A changed line is washed in its
+   colour and carries a sign; the part of it that changed is marked darker. */
+:root {
+  --desk: #eceef2; --paper: #ffffff; --ink: #171a21; --ink-2: #4b5263; --ink-3: #7b8497;
+  --rule: #dde1e8; --wash: #f3f4f7; --accent: #1d4ed8;
+  --add: #0f6a4a; --add-wash: #e7f6ee; --add-mark: #abe3c6;
+  --del: #b3261e; --del-wash: #fdeeec; --del-mark: #f8c3be;
+  --space-wash: #f0f0f7; --space-mark: #d3d3e8;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --bar-h: 52px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --desk: #0d0f13; --paper: #15181e; --ink: #e8eaef; --ink-2: #aab1c0; --ink-3: #7b8394;
+    --rule: #2a2f3a; --wash: #1c2028; --accent: #8eafff;
+    --add: #6bd3a2; --add-wash: #10261d; --add-mark: #1d5b41;
+    --del: #ff9a91; --del-wash: #2c1516; --del-mark: #742b2b;
+    --space-wash: #1c1e2a; --space-mark: #3b3e58;
+    color-scheme: dark;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--desk); color: var(--ink); font: 14px/1.45 var(--sans); }
+button, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.bar {
+  position: sticky; top: 0; z-index: 5; height: var(--bar-h);
+  display: flex; align-items: center; gap: 16px; padding: 0 16px;
+  background: color-mix(in srgb, var(--paper) 88%, transparent); backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--rule);
+}
+.brand { font-weight: 650; letter-spacing: -0.01em; white-space: nowrap; }
+.brand u { color: var(--accent); text-decoration-thickness: 2px; text-underline-offset: 3px; }
+.brand span { color: var(--ink-3); font-weight: 400; }
+.bar-title { flex: 1; min-width: 0; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.seg { display: flex; padding: 2px; border-radius: 8px; background: var(--wash); border: 1px solid var(--rule); }
+.seg button { border: 0; background: none; padding: 4px 12px; border-radius: 6px; color: var(--ink-2); }
+.seg button[aria-pressed="true"] { background: var(--paper); color: var(--ink); box-shadow: 0 1px 2px rgb(0 0 0 / 0.12); }
+.check { display: flex; align-items: center; gap: 6px; color: var(--ink-2); white-space: nowrap; cursor: pointer; }
+.check input { accent-color: var(--ink); margin: 0; }
+.stepper { display: flex; align-items: center; gap: 2px; }
+.stepper button, .menu {
+  width: 28px; height: 28px; border-radius: 6px; border: 1px solid var(--rule); background: var(--paper);
+  display: grid; place-items: center; padding: 0;
+}
+.stepper button:hover, .menu:hover { background: var(--wash); }
+.stepper output { min-width: 9em; text-align: center; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.menu { display: none; }
+
+.shell { display: grid; grid-template-columns: 300px minmax(0, 1fr); align-items: start; }
+.files {
+  position: sticky; top: var(--bar-h); height: calc(100vh - var(--bar-h));
+  display: flex; flex-direction: column; border-right: 1px solid var(--rule); background: var(--paper);
+}
+.files-head { padding: 14px 14px 10px; display: grid; gap: 8px; border-bottom: 1px solid var(--rule); }
+.files-head p { margin: 0; color: var(--ink-3); font-size: 12px; }
+.files-head input { width: 100%; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--rule); background: var(--wash); }
+#file-list { list-style: none; margin: 0; padding: 8px; overflow-y: auto; flex: 1; }
+#file-list a {
+  display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 8px; align-items: baseline;
+  padding: 5px 8px; border-radius: 6px; color: var(--ink-2); text-decoration: none; font-size: 12.5px;
+}
+#file-list a:hover { background: var(--wash); }
+#file-list .on a { background: var(--wash); color: var(--ink); box-shadow: inset 2px 0 0 var(--ink); }
+.path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+.path bdi b { color: var(--ink); font-weight: 600; }
+.status {
+  width: 18px; height: 18px; border-radius: 4px; display: inline-grid; place-items: center;
+  font: 600 10.5px var(--mono); border: 1px solid var(--rule); color: var(--ink-2); background: var(--wash);
+}
+.status.A { color: var(--add); border-color: var(--add-mark); background: var(--add-wash); }
+.status.D { color: var(--del); border-color: var(--del-mark); background: var(--del-wash); }
+.tally { display: flex; gap: 6px; font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.plus { color: var(--add); } .minus { color: var(--del); }
+
+main { padding: 28px 28px 120px; min-width: 0; }
+.summary, .file { max-width: 1180px; margin-left: auto; margin-right: auto; }
+.summary { padding: 8px 4px 26px; }
+.eyebrow { margin: 0 0 10px; color: var(--ink-3); font-size: 12px; letter-spacing: 0.06em; text-transform: uppercase; }
+.summary h1 { margin: 0 0 12px; font-size: 1.6rem; line-height: 1.25; letter-spacing: -0.015em; text-wrap: balance; }
+.refs { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--ink-2); margin: 0 0 18px; }
+.ref { font: 12px var(--mono); padding: 2px 8px; border-radius: 999px; border: 1px solid var(--rule); background: var(--paper); color: var(--ink); }
+.ref small { color: var(--ink-3); font-size: inherit; }
+.commits { margin: 0 0 22px; padding: 0; list-style: none; display: grid; gap: 4px; color: var(--ink-2); font-size: 13px; }
+.commits li { display: grid; grid-template-columns: 5.5em 6.5em minmax(0, 1fr); gap: 10px; }
+.commits code { font: 12px var(--mono); color: var(--ink-3); }
+.commits time { color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.ledger { display: grid; grid-template-columns: repeat(4, 1fr); margin: 0; border-top: 1px solid var(--rule); }
+.ledger div { padding: 14px 16px 0 0; }
+.ledger dt { color: var(--ink-3); font-size: 12px; }
+.ledger dd { margin: 2px 0; font-size: 1.4rem; font-weight: 650; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
+.ledger small { color: var(--ink-2); font-size: 12px; }
+.note { margin: 20px 0 0; color: var(--ink-2); font-size: 13px; max-width: 70ch; }
+
+.file { margin-top: 18px; background: var(--paper); border: 1px solid var(--rule); border-radius: 8px; }
+.file-head {
+  position: sticky; top: var(--bar-h); z-index: 2; display: flex; align-items: center; gap: 10px;
+  padding: 8px 12px; background: var(--paper); border-bottom: 1px solid var(--rule); border-radius: 8px 8px 0 0;
+}
+.file.shut .file-head { border-bottom: 0; border-radius: 8px; }
+.file.shut .file-body { display: none; }
+.file-head button { border: 0; background: none; padding: 2px 4px; color: var(--ink-3); border-radius: 4px; }
+.file.shut .file-head button { transform: rotate(-90deg); }
+.file-head .name { font: 600 12.5px var(--mono); overflow-wrap: anywhere; flex: 1; min-width: 0; }
+.file-head .name small { font-weight: 400; color: var(--ink-3); font-size: inherit; }
+.empty { margin: 0; padding: 14px 16px; color: var(--ink-3); }
+
+table { width: 100%; border-collapse: collapse; table-layout: fixed; font: 12.5px/20px var(--mono); tab-size: 4; }
+col.n { width: 52px; } col.half { width: calc(50% - 52px); }
+td { padding: 0; vertical-align: top; }
+.n { text-align: right; padding: 0 10px 0 0; color: var(--ink-3); user-select: none; font-variant-numeric: tabular-nums; }
+.c { padding: 0 12px 0 26px; white-space: pre-wrap; overflow-wrap: anywhere; position: relative; }
+.c::before { position: absolute; left: 10px; color: var(--ink-3); }
+.add { background: var(--add-wash); } .add.c::before, .add .c::before { content: "+"; color: var(--add); }
+.del { background: var(--del-wash); } .del.c::before, .del .c::before { content: "\2212"; color: var(--del); }
+.space { background: var(--space-wash); } .space.c::before, .space .c::before { content: "\00B7"; }
+.add mark, .del mark, .space mark { color: inherit; border-radius: 2px; }
+.add mark { background: var(--add-mark); } .del mark { background: var(--del-mark); } .space mark { background: var(--space-mark); }
+.none { background: repeating-linear-gradient(135deg, transparent 0 6px, var(--wash) 6px 7px); }
+.split .c + .n { border-left: 1px solid var(--rule); }
+tr.fold td { padding: 0; background: var(--wash); border-block: 1px solid var(--rule); }
+tr.fold:first-child td { border-top: 0; } tr.fold:last-child td { border-bottom: 0; }
+tr.fold button { width: 100%; border: 0; background: none; padding: 3px 0 3px 130px; text-align: left; color: var(--ink-3); font: 12px var(--sans); }
+tr.fold button:hover { color: var(--ink); }
+.file-body { border-radius: 0 0 8px 8px; overflow: hidden; }
+tr.here td:first-child { box-shadow: inset 3px 0 0 var(--ink-2); }
+
+@media (max-width: 1080px) {
+  .shell { grid-template-columns: minmax(0, 1fr); }
+  .files { position: fixed; z-index: 4; left: 0; width: min(320px, 86vw); transform: translateX(-100%); transition: transform 0.18s ease; box-shadow: 0 0 40px rgb(0 0 0 / 0.25); }
+  .files.open { transform: none; }
+  .menu { display: grid; }
+  .bar-title { display: none; }
+  .brand { flex: 1; }
+  .bar { gap: 10px; }
+}
+@media (max-width: 720px) {
+  :root { --bar-h: 92px; }
+  .bar { height: auto; min-height: var(--bar-h); flex-wrap: wrap; padding: 8px 12px; }
+  .stepper output { min-width: 0; }
+  main { padding: 16px 10px 80px; }
+  .summary h1 { font-size: 1.3rem; }
+  .ledger { grid-template-columns: repeat(2, 1fr); }
+  .commits li { grid-template-columns: 5.5em minmax(0, 1fr); } .commits time { display: none; }
+  col.n { width: 34px; } col.half { width: calc(50% - 34px); }
+  .n { padding-right: 6px; font-size: 11px; }
+  .c { padding: 0 6px 0 18px; } .c::before { left: 5px; }
+  tr.fold button { padding-left: 86px; }
+}
+@media (prefers-reduced-motion: reduce) { .files { transition: none; } }
+</style>
+</head>
+<body>
+<header class="bar">
+  <button class="menu" id="menu" aria-label="Files" aria-controls="files">&#9776;</button>
+  <div class="brand">ink<u>diff</u> <span>/ review</span></div>
+  <div class="bar-title" id="bar-title"></div>
+  <div class="seg" role="group" aria-label="Layout">
+    <button data-layout="unified" aria-pressed="true" title="Old lines above new ones (u)">Unified</button>
+    <button data-layout="split" aria-pressed="false" title="Old lines beside new ones (s)">Split</button>
+  </div>
+  <label class="check" title="Show lines that only moved in or out as unchanged (w)"><input type="checkbox" id="spacing"> Hide spacing changes</label>
+  <div class="stepper">
+    <button id="prev" aria-label="Previous change" title="Previous change (k)">&#8593;</button>
+    <output id="position"></output>
+    <button id="next" aria-label="Next change" title="Next change (j)">&#8595;</button>
+  </div>
+</header>
+<div class="shell">
+  <nav class="files" id="files" aria-label="Files">
+    <div class="files-head">
+      <p id="file-count"></p>
+      <input type="search" id="find" placeholder="Find a file" aria-label="Find a file">
+    </div>
+    <ol id="file-list"></ol>
+  </nav>
+  <main>
+    <section class="summary" id="summary"></section>
+    <div id="cards"></div>
+  </main>
+</div>
+<script id="data" type="application/json">/*DATA*/</script>
+<script>
+const data = JSON.parse(document.getElementById('data').textContent);
+const $ = (id) => document.getElementById(id);
+const number = (n) => n.toLocaleString('en-US');
+const escape = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const plural = (n, word) => `${number(n)} ${word}${n === 1 ? '' : 's'}`;
+const CONTEXT = 3;
+const SAME = 0, CHANGED = 1, DELETED = 2, INSERTED = 3, SPACING = 4;
+const state = { layout: 'unified', hideSpacing: false };
+
+// Every row gets its kind, its line numbers and the lines of each side.
+for (const file of data.files) {
+  let [oldNumber, newNumber] = [0, 0];
+  file.unfolded = new Set();
+  file.rows = (file.rows || []).map((row) => {
+    const kind = typeof row === 'string' ? SAME : row[0];
+    const old = kind === SAME ? [row] : kind === INSERTED ? null : row[1];
+    const fresh = kind === SAME ? [row] : kind === DELETED ? null : kind === INSERTED ? row[1] : row[2];
+    return { kind, old, new: fresh, oldNumber: old ? ++oldNumber : 0, newNumber: fresh ? ++newNumber : 0 };
+  });
+  const count = (...kinds) => file.rows.filter((row) => kinds.includes(row.kind)).length;
+  file.added = count(INSERTED, CHANGED);
+  file.removed = count(DELETED, CHANGED);
+  file.edited = count(CHANGED);
+  file.spaced = count(SPACING);
+}
+const kindOf = (row) => (state.hideSpacing && row.kind === SPACING ? SAME : row.kind);
+
+// Spans alternate between text that stayed and text that changed.
+// A line that is new or gone as a whole is washed, not marked.
+function lineHtml(spans) {
+  const whole = spans.every((text, at) => at % 2 || !text);
+  return spans.map((text, at) => (at % 2 && text && !whole ? `<mark>${escape(text)}</mark>` : escape(text))).join('') || '&#8203;';
+}
+const tone = (kind, side) => (kind === SAME ? '' : kind === SPACING ? 'space' : side === 'old' ? 'del' : 'add');
+
+function unifiedRows(file, from, to) {
+  let html = '';
+  const both = (row, tone, mark) => `<tr${tone}${mark}><td class="n">${row.oldNumber}</td><td class="n">${row.newNumber}</td><td class="c">${lineHtml(row.new)}</td></tr>`;
+  for (let i = from; i < to; ) {
+    const kind = kindOf(file.rows[i]);
+    const starts = kind !== SAME && (i === from || kindOf(file.rows[i - 1]) === SAME) ? ' data-change' : '';
+    if (kind === SAME || kind === SPACING) {
+      // A line that only moved in or out is shown once, as it now reads.
+      html += both(file.rows[i], kind === SPACING ? ' class="space"' : '', starts);
+      i++;
+      continue;
+    }
+    // A run of changed lines: the old ones first, then the new ones.
+    let end = i;
+    while (end < to && ![SAME, SPACING].includes(kindOf(file.rows[end]))) end++;
+    let first = starts;
+    for (const side of ['old', 'new']) {
+      for (const row of file.rows.slice(i, end)) {
+        if (!row[side]) continue;
+        const numbers = side === 'old' ? `<td class="n">${row.oldNumber}</td><td class="n"></td>` : `<td class="n"></td><td class="n">${row.newNumber}</td>`;
+        html += `<tr class="${tone(row.kind, side)}"${first}>${numbers}<td class="c">${lineHtml(row[side])}</td></tr>`;
+        first = '';
+      }
+    }
+    i = end;
+  }
+  return html;
+}
+
+function splitRows(file, from, to) {
+  let html = '';
+  for (let i = from; i < to; i++) {
+    const row = file.rows[i];
+    const kind = kindOf(row);
+    const starts = kind !== SAME && (i === from || kindOf(file.rows[i - 1]) === SAME);
+    const side = (name, lineNumber) => {
+      const spans = kind === SAME ? row.new : row[name];
+      if (!spans) return '<td class="n none"></td><td class="c none"></td>';
+      return `<td class="n ${tone(kind, name)}">${lineNumber}</td><td class="c ${tone(kind, name)}">${lineHtml(spans)}</td>`;
+    };
+    html += `<tr${starts ? ' data-change' : ''}>${side('old', row.oldNumber)}${side('new', row.newNumber)}</tr>`;
+  }
+  return html;
+}
+
+// Long stretches of unchanged lines fold away, three lines short of a change.
+function tableHtml(file) {
+  const rows = file.rows;
+  const body = state.layout === 'split' ? splitRows : unifiedRows;
+  const columns = state.layout === 'split' ? 4 : 3;
+  let html = '';
+  for (let i = 0; i < rows.length; ) {
+    let end = i;
+    if (kindOf(rows[i]) !== SAME) {
+      while (end < rows.length && kindOf(rows[end]) !== SAME) end++;
+      html += body(file, i, end);
+    } else {
+      while (end < rows.length && kindOf(rows[end]) === SAME) end++;
+      const from = i === 0 ? 0 : i + CONTEXT;
+      const to = end === rows.length ? rows.length : end - CONTEXT;
+      if (to - from < 4 || file.unfolded.has(from)) {
+        html += body(file, i, end);
+      } else {
+        html += body(file, i, from);
+        html += `<tr class="fold"><td colspan="${columns}"><button type="button" data-fold="${from}">&#8943;&nbsp; ${plural(to - from, 'unchanged line')}</button></td></tr>`;
+        html += body(file, to, end);
+      }
+    }
+    i = end;
+  }
+  const layout = state.layout === 'split'
+    ? '<col class="n"><col class="half"><col class="n"><col class="half">'
+    : '<col class="n"><col class="n"><col>';
+  return `<table class="${state.layout}"><colgroup>${layout}</colgroup><tbody>${html}</tbody></table>`;
+}
+
+const STATUS = { A: 'Added', D: 'Removed', M: 'Changed', R: 'Renamed', C: 'Copied', T: 'Changed' };
+const tally = (file) => (file.added ? `<span class="plus">+${number(file.added)}</span>` : '') + (file.removed ? `<span class="minus">&minus;${number(file.removed)}</span>` : '');
+
+function bodyHtml(file) {
+  if (file.binary) return '<p class="empty">Not text, so not compared.</p>';
+  if (!file.rows.some((row) => kindOf(row) !== SAME)) {
+    return `<p class="empty">${file.spaced ? 'Only spacing changed.' : 'The text is the same in both versions.'}</p>`;
+  }
+  return tableHtml(file);
+}
+function draw() {
+  const top = window.scrollY;
+  data.files.forEach((file, n) => { $('body' + n).innerHTML = bodyHtml(file); });
+  window.scrollTo(0, top);
+  onScroll();
+}
+
+$('cards').innerHTML = data.files.map((file, n) => {
+  const from = file.from ? `<small>${escape(file.from)} &rarr; </small>` : '';
+  return `<article class="file" id="f${n}">
+    <header class="file-head">
+      <button type="button" aria-label="Fold ${escape(file.path)}" data-shut="${n}">&#9662;</button>
+      <span class="status ${file.status}" title="${STATUS[file.status] || 'Changed'}">${file.status}</span>
+      <span class="name">${from}${escape(file.path)}</span>
+      <span class="tally">${tally(file)}</span>
+    </header>
+    <div class="file-body" id="body${n}"></div>
+  </article>`;
+}).join('');
+
+$('file-list').innerHTML = data.files.map((file, n) => {
+  const cut = file.path.lastIndexOf('/') + 1;
+  return `<li data-n="${n}"><a href="#f${n}" title="${escape(file.path)}">
+    <span class="status ${file.status}">${file.status}</span>
+    <span class="path"><bdi>${escape(file.path.slice(0, cut))}<b>${escape(file.path.slice(cut))}</b></bdi></span>
+    <span class="tally">${tally(file)}</span></a></li>`;
+}).join('');
+$('file-count').textContent = plural(data.files.length, 'file');
+const listItems = [...$('file-list').children];
+
+const total = (key) => data.files.reduce((sum, file) => sum + file[key], 0);
+const milliseconds = data.micros / 1000;
+const time = milliseconds < 10 ? `${milliseconds.toFixed(2)} ms` : `${Math.round(milliseconds)} ms`;
+document.title = `Review: ${data.title}`;
+$('bar-title').textContent = data.title;
+$('summary').innerHTML = `
+  <p class="eyebrow">Review</p>
+  <h1>${escape(data.title)}</h1>
+  <p class="refs"><span class="ref">${escape(data.head.name)}${data.head.name === data.head.hash ? '' : ` <small>${data.head.hash}</small>`}</span> into
+    <span class="ref">${escape(data.base.name)}${data.base.name === data.base.hash ? '' : ` <small>${data.base.hash}</small>`}</span>
+    <span>${plural(data.commits.length, 'commit')}</span></p>
+  <ol class="commits">${data.commits.map(([hash, date, subject]) => `<li><code>${hash}</code><time>${date}</time><span>${escape(subject)}</span></li>`).join('')}</ol>
+  <dl class="ledger">
+    <div><dt>Compared in</dt><dd>${time}</dd><small>${plural(data.files.length, 'file')}, ${number(Math.round(data.bytes / 1000))} KB of text</small></div>
+    <div><dt>Lines edited in place</dt><dd>${number(total('edited'))}</dd><small>shown against the line they replace</small></div>
+    <div><dt>Lines added, removed</dt><dd><span class="plus">+${number(total('added') - total('edited'))}</span> <span class="minus">&minus;${number(total('removed') - total('edited'))}</span></dd><small>whole lines, new or gone</small></div>
+    <div><dt>Only spacing changed</dt><dd>${number(total('spaced'))}</dd><small>${plural(total('spaced'), 'line')} moved in or out</small></div>
+  </dl>
+  <p class="note">A line diff of the same commits counts ${plural(data.git.added, 'line')} added and ${number(data.git.deleted)} removed. Here each
+    line is set against the line it came from, and only the part that changed is marked.</p>`;
+
+$('cards').addEventListener('click', (event) => {
+  const fold = event.target.closest('[data-fold]');
+  const shut = event.target.closest('[data-shut]');
+  if (fold) {
+    const n = Number(fold.closest('.file').id.slice(1));
+    data.files[n].unfolded.add(Number(fold.dataset.fold));
+    $('body' + n).innerHTML = bodyHtml(data.files[n]);
+  } else if (shut) {
+    $('f' + shut.dataset.shut).classList.toggle('shut');
+  }
+  onScroll();
+});
+$('find').addEventListener('input', (event) => {
+  const query = event.target.value.trim().toLowerCase();
+  for (const item of listItems) item.hidden = !!query && !data.files[item.dataset.n].path.toLowerCase().includes(query);
+});
+$('file-list').addEventListener('click', () => $('files').classList.remove('open'));
+$('menu').addEventListener('click', () => $('files').classList.toggle('open'));
+
+const barHeight = () => document.querySelector('.bar').offsetHeight;
+const changes = () => [...document.querySelectorAll('.file:not(.shut) [data-change]')];
+let active = null;
+let ticking = false;
+function onScroll() {
+  ticking = false;
+  const line = barHeight() + 60;
+  let current = -1;
+  data.files.forEach((_, n) => { if ($('f' + n).getBoundingClientRect().top <= line) current = n; });
+  const item = listItems[current];
+  if (item !== active) {
+    active?.classList.remove('on');
+    item?.classList.add('on');
+    item?.scrollIntoView({ block: 'nearest' });
+    active = item;
+  }
+  const all = changes();
+  const passed = all.filter((row) => row.getBoundingClientRect().top <= line).length;
+  $('position').textContent = passed ? `Change ${number(passed)} of ${number(all.length)}` : plural(all.length, 'change');
+}
+window.addEventListener('scroll', () => { if (!ticking) { ticking = true; requestAnimationFrame(onScroll); } }, { passive: true });
+
+function step(direction) {
+  const line = barHeight() + 60;
+  const all = changes();
+  const tops = all.map((row) => row.getBoundingClientRect().top);
+  const target = direction > 0 ? tops.findIndex((top) => top > line + 1) : tops.findLastIndex((top) => top < line - 1);
+  if (target < 0) return;
+  document.querySelector('tr.here')?.classList.remove('here');
+  all[target].classList.add('here');
+  window.scrollBy({ top: tops[target] - line + 1 });
+}
+$('next').addEventListener('click', () => step(1));
+$('prev').addEventListener('click', () => step(-1));
+
+function setLayout(layout) {
+  state.layout = layout;
+  for (const button of document.querySelectorAll('.seg button')) button.setAttribute('aria-pressed', button.dataset.layout === layout);
+  draw();
+}
+document.querySelector('.seg').addEventListener('click', (event) => { if (event.target.dataset.layout) setLayout(event.target.dataset.layout); });
+$('spacing').addEventListener('change', (event) => { state.hideSpacing = event.target.checked; draw(); });
+document.addEventListener('keydown', (event) => {
+  if (event.target.matches('input[type="search"]') || event.metaKey || event.ctrlKey || event.altKey) return;
+  if (event.key === 'j' || event.key === 'n') step(1);
+  else if (event.key === 'k' || event.key === 'p') step(-1);
+  else if (event.key === 'u') setLayout('unified');
+  else if (event.key === 's') setLayout('split');
+  else if (event.key === 'w') $('spacing').click();
+});
+draw();
+</script>
+</body>
+</html>
