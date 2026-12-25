@@ -6,8 +6,8 @@ edits are woven into one sequence that holds every revision at once.
 
 ![PEP 8, from 2001 to 2025](screenshots/overview.png)
 
-The screenshots are PEP 8, the Python style guide: 160 revisions from July 2001
-to April 2025, 12 MB of text in all, compared in about 33 ms on an Apple M4
+The screenshots are PEP 8, the Python style guide: 147 revisions from July 2001
+to April 2025, 11 MB of text in all, compared in about 33 ms on an Apple M4
 Max. 35% of the guide as it stands was written by the end of 2005.
 
 ```sh
@@ -54,6 +54,11 @@ and stays where it was. The pieces alive at a revision, read in order, are the
 file as it was then. The pieces are written as JSON into `src/page.html`, which
 draws the rest in the browser. It needs `git` on the path and has no dependency
 other than inkdiff.
+
+Where branches were merged, the history is that of the branch they were merged
+into, and what a merge brought in is one revision, named by the first line of
+the merge's message body when it has one (the title of a pull request). A
+commit dated before the one it follows is shown at that one's date.
 
 ## Limits
 

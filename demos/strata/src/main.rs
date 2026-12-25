@@ -89,23 +89,32 @@ fn git(repo: &str, args: &[&str]) -> Result<String, String> {
 
 struct Revision {
     hash: String,
-    /// Seconds since 1970, as the author's clock had it.
-    time: String,
+    /// Seconds since 1970 on the author's clock, or the time of the revision
+    /// before when that is later: a commit can be dated before the one it
+    /// follows, and the page needs time to go one way.
+    time: u64,
     subject: String,
     text: String,
 }
 
 /// The versions of the file, oldest first, leaving out commits that did not
-/// change its text, such as a rename.
+/// change its text, such as a rename. Where branches were merged, the
+/// history is that of the branch they were merged into, and what a merge
+/// brought in is one revision.
 fn revisions(repo: &str, file: &str) -> Result<Vec<Revision>, String> {
-    // Each commit is a NUL, then hash, time and subject, then the name the
-    // file had in that commit on a line of its own.
+    // Each commit is a NUL, then hash, time, parents, subject and message
+    // body, then an SOH, then the name the file had in that commit on a line
+    // of its own.
     let log = git(
         repo,
         &[
+            "-c",
+            "core.quotePath=false",
             "log",
             "--follow",
-            "--format=%x00%H%x09%at%x09%s",
+            "--first-parent",
+            "--diff-merges=first-parent",
+            "--format=%x00%H%x09%at%x09%P%x09%s%x09%b%x01",
             "--name-only",
             "--",
             file,
@@ -117,20 +126,30 @@ fn revisions(repo: &str, file: &str) -> Result<Vec<Revision>, String> {
         .filter(|commit| !commit.trim().is_empty())
         .rev()
     {
-        let mut lines = commit.lines().filter(|line| !line.is_empty());
-        let mut header = lines.next().unwrap_or_default().splitn(3, '\t');
-        let (Some(hash), Some(time), Some(path)) =
-            (header.next(), header.next(), lines.next_back())
-        else {
+        let (header, names) = commit.split_once('\x01').unwrap_or((commit, ""));
+        let mut header = header.splitn(5, '\t');
+        let path = names.lines().rfind(|line| !line.is_empty());
+        let (Some(hash), Some(time), Some(path)) = (header.next(), header.next(), path) else {
             continue;
         };
-        let text = git(repo, &["show", &format!("{hash}:{path}")])?;
+        // A merge is named by what it brought in when its message says so,
+        // as the title of a pull request does, and not by "Merge ...".
+        let merge = header.next().is_some_and(|parents| parents.contains(' '));
+        let subject = header.next().unwrap_or_default();
+        let body = header
+            .next()
+            .unwrap_or_default()
+            .lines()
+            .find(|line| !line.trim().is_empty());
+        let subject = body.filter(|_| merge).unwrap_or(subject);
+        // A commit that removed the file leaves it empty.
+        let text = git(repo, &["cat-file", "blob", &format!("{hash}:{path}")]).unwrap_or_default();
         if revisions.last().is_none_or(|last| last.text != text) {
-            let subject = header.next().unwrap_or_default().to_string();
+            let earliest = revisions.last().map_or(0, |last| last.time);
             revisions.push(Revision {
                 hash: hash.chars().take(8).collect(),
-                time: time.to_string(),
-                subject,
+                time: time.parse().unwrap_or(0).max(earliest),
+                subject: subject.trim().to_string(),
                 text,
             });
         }
@@ -282,7 +301,7 @@ mod tests {
             "--date",
             "2016-01-01T12:00:00Z",
             "-m",
-            "rename",
+            "new name",
         ]);
         commit(
             "style.txt",
@@ -290,6 +309,27 @@ mod tests {
             "2020-02-02T12:00:00Z",
             "line length",
         );
+        // A branch that is merged counts once, under what the merge says it
+        // brought in.
+        run(&["checkout", "--quiet", "-b", "side"]);
+        commit(
+            "style.txt",
+            &format!("{filler}Use 4 spaces.\nLimit lines to 79.\n"),
+            "2019-01-01T12:00:00Z",
+            "on the side",
+        );
+        run(&["checkout", "--quiet", "-"]);
+        commit("other.txt", "x\n", "2020-03-03T12:00:00Z", "elsewhere");
+        run(&[
+            "merge",
+            "--quiet",
+            "--no-ff",
+            "side",
+            "-m",
+            "Merge branch side",
+            "-m",
+            "Say how long a line is",
+        ]);
 
         let job = Job {
             repo: repo.to_string(),
@@ -299,7 +339,7 @@ mod tests {
         let (json, summary) = strata(&job).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
 
-        assert!(summary.starts_with("compared 3 revisions"), "{summary}");
+        assert!(summary.starts_with("compared 4 revisions"), "{summary}");
         assert!(
             json.starts_with(r#"{"file":"style.txt","micros":"#),
             "{json}"
@@ -312,9 +352,14 @@ mod tests {
             assert!(json.contains(revision), "{revision} in {json}");
         }
         assert!(!json.contains("new name"), "{json}");
+        assert!(!json.contains("on the side"), "{json}");
+        assert!(
+            json.contains(r#","Say how long a line is"]],"pieces""#),
+            "{json}"
+        );
         assert!(
             json.contains(
-                r#"[0,1,"tab"],[1,-1,"4 space"],[0,-1,"s.\n"],[2,-1,"Limit lines.\n"]]}"#
+                r#"[0,1,"tab"],[1,-1,"4 space"],[0,-1,"s.\n"],[2,-1,"Limit lines"],[3,-1," to 79"],[2,-1,".\n"]]}"#
             ),
             "{json}"
         );

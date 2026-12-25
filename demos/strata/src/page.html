@@ -200,8 +200,10 @@ const date = (time, options) => new Date(time * 1000).toLocaleString('en-GB', { 
 const day = (time) => date(time, { day: 'numeric', month: 'short', year: 'numeric' });
 const clock = (time) => date(time, { hour: '2-digit', minute: '2-digit' });
 const moment = (time) => (unit === 'minute' ? `${day(time)}, ${clock(time)}` : day(time));
+const year = (time) => new Date(time * 1000).getUTCFullYear();
+// A day is named with its year when the history has more than one.
+const short = (time) => (year(first) === year(revisions[last].time) ? date(time, { day: 'numeric', month: 'short' }) : day(time));
 function range(from, to) {
-  const short = (time) => date(time, { day: 'numeric', month: 'short' });
   if (unit === 'day') return short(from) === short(to) ? short(from) : `${short(from)}–${short(to)}`;
   return clock(from) === clock(to) ? `${short(from)}, ${clock(from)}` : `${short(from)}, ${clock(from)}–${clock(to)}`;
 }
@@ -210,7 +212,6 @@ function range(from, to) {
 // when it is long enough, and a revision belongs to the stretch it was made
 // in. Stretches with no revision are left out.
 const STEPS = 6;
-const year = (time) => new Date(time * 1000).getUTCFullYear();
 const yearsEach = Math.ceil((year(revisions[last].time) - year(first) + 1) / STEPS);
 const slice = (revision) => (unit === 'year'
   ? Math.floor((year(revision.time) - year(first)) / yearsEach)
@@ -231,9 +232,11 @@ ages.forEach((age, k) => {
 // How many chars of each age every revision holds: a piece counts from the
 // revision that wrote it to the one that removed it.
 const sizes = ages.map(() => new Float64Array(revisions.length + 1));
+// Characters as a reader counts them: a pair of surrogates is one.
+const charCount = (text) => text.length - (text.match(/[\uD800-\uDBFF]/g) || []).length;
 let written = 0;
 for (const piece of pieces) {
-  const length = piece.text.length;
+  const length = charCount(piece.text);
   const row = sizes[revisions[piece.born].age];
   row[piece.born] += length;
   revisions[piece.born].added += length;
@@ -287,7 +290,7 @@ function drawChart() {
   scale = { x, width, height, inner };
 
   let html = '';
-  const stride = [1, 2, 5, 10].map((m) => m * 10 ** Math.floor(Math.log10(peak / 3))).find((s) => peak / s <= 4.5) || peak;
+  const stride = [1, 2, 5, 10].map((m) => m * 10 ** Math.floor(Math.log10(peak / 3))).find((s) => s >= 1 && peak / s <= 4.5) || peak;
   for (let chars = 0; chars <= peak; chars += stride) {
     html += `<line class="grid" x1="${box.left}" x2="${width - box.right}" y1="${y(chars)}" y2="${y(chars)}"/>`;
     html += `<text x="${box.left - 8}" y="${y(chars) + 4}" text-anchor="end">${chars >= 1000 ? `${chars / 1000}k` : chars}</text>`;
@@ -325,7 +328,8 @@ function timeTicks(until) {
   }
   for (let n = 0; n <= 4; n++) {
     const time = first + (span * n) / 4;
-    ticks.push({ time, label: unit === 'day' ? date(time, { day: 'numeric', month: 'short' }) : `${date(time, { day: 'numeric', month: 'short' })} ${clock(time)}` });
+    const label = unit === 'day' ? short(time) : `${short(time)} ${clock(time)}`;
+    if (label !== ticks.at(-1)?.label) ticks.push({ time, label });
   }
   return ticks;
 }
@@ -419,9 +423,12 @@ chart.addEventListener('pointermove', (event) => {
   tip.innerHTML = `<b>${escape(revisions[r].subject)}</b><span>${moment(revisions[r].time)} &middot; ${number(total(r))} characters</span>
     <ul>${rows.map(({ age, chars }) => `<li><i style="background: var(--age-${age.step})"></i><span>${escape(age.label)}</span>${number(chars)}</li>`).join('')}</ul>`;
   place(tip, event.clientX, event.clientY, chart);
-  if (event.buttons) { play(false); show(r); }
+  if (dragging) { play(false); show(r); }
 });
-chart.addEventListener('pointerdown', (event) => { chart.setPointerCapture(event.pointerId); play(false); show(revisionAt(event.clientX)); });
+// Only a press that began on the chart moves the history.
+let dragging = false;
+chart.addEventListener('pointerdown', (event) => { dragging = true; chart.setPointerCapture(event.pointerId); play(false); show(revisionAt(event.clientX)); });
+for (const end of ['pointerup', 'pointercancel']) chart.addEventListener(end, () => { dragging = false; });
 chart.addEventListener('pointerleave', () => { tip.hidden = true; $('hair')?.setAttribute('visibility', 'hidden'); });
 
 // A passage says when it was written, and a click goes to that revision.
@@ -438,7 +445,8 @@ $('text').addEventListener('pointermove', (event) => {
 $('text').addEventListener('pointerleave', () => { wordTip.hidden = true; });
 $('text').addEventListener('click', (event) => {
   const r = event.target.dataset?.r;
-  if (r !== undefined) { play(false); show(Number(r)); }
+  // Selecting text ends in a click too, and is not a request to move.
+  if (r !== undefined && window.getSelection().isCollapsed) { play(false); show(Number(r)); }
 });
 
 document.addEventListener('keydown', (event) => {
