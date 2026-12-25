@@ -25,7 +25,7 @@
   }
 }
 * { box-sizing: border-box; }
-html { scroll-padding-top: calc(var(--bar-h) + 20px); }
+html { scroll-padding-top: calc(var(--bar-h) + 20px); overflow-anchor: none; }
 body { margin: 0; background: var(--desk); color: var(--ink); font: 14px/1.45 var(--sans); }
 button, input { font: inherit; color: inherit; }
 button { cursor: pointer; }
@@ -111,7 +111,7 @@ main { padding: 28px 28px 120px; min-width: 0; }
 .h4 { margin: 2rem 0 0.7rem; font-size: 0.83rem; letter-spacing: 0.06em; text-transform: uppercase; }
 .sec:first-child .h { margin-top: 0; }
 .p { margin: 0 0 0.55em; padding-left: calc(var(--d, 0) * var(--step)); position: relative; overflow-wrap: break-word; }
-.d1 { --d: 1; } .d2 { --d: 2; } .d3 { --d: 3; } .d4 { --d: 4; } .d5 { --d: 5; } .d6 { --d: 6; } .d7 { --d: 7; }
+.d0 { --d: 0; } .d1 { --d: 1; } .d2 { --d: 2; } .d3 { --d: 3; } .d4 { --d: 4; } .d5 { --d: 5; } .d6 { --d: 6; } .d7 { --d: 7; }
 .hd { font-variant-caps: small-caps; letter-spacing: 0.02em; }
 
 /* The revision bar a printed redline carries in its margin. */
@@ -128,9 +128,11 @@ del { color: var(--del); background: var(--del-wash); text-decoration: line-thro
 
 .view-before ins, .view-before .k1, .view-after del, .view-after .k2 { display: none; }
 .view-before del, .view-after ins { color: inherit; background: none; text-decoration: none; }
+.brk { font: 0.8em var(--sans); padding: 0 3px; margin-right: 0.3em; }
+.view-before .brk, .view-after .brk { display: none; }
 
 .gap > button { display: none; }
-.only .sec.clean, .only .gap:not(.open) > .p { display: none; }
+.only .sec.clean, .only #toc .clean, .only .gap:not(.open) > .p { display: none; }
 .only .gap:not(.open) > button {
   display: block; width: 100%; margin: 0.2em 0 0.75em; padding: 2px 0; border: 0; background: none;
   font: 12px var(--sans); color: var(--ink-3); text-align: left; padding-left: calc(var(--d, 0) * var(--step));
@@ -215,8 +217,12 @@ const kinds = paragraphs.map(([, , runs]) => {
   for (let i = 0; i < runs.length; i += 2) ops |= 1 << runs[i];
   return ops === 2 ? 1 : ops === 4 ? 2 : 3;
 });
-const hasInsert = (i) => kinds[i] === 1 || (kinds[i] === 3 && paragraphs[i][2].some((op, at) => at % 2 === 0 && op === 1));
-const hasDelete = (i) => kinds[i] === 2 || (kinds[i] === 3 && paragraphs[i][2].some((op, at) => at % 2 === 0 && op === 2));
+// 1 when the paragraph begins on a new line in the later version only (a
+// line was split there), 2 in the earlier only (two lines were joined).
+const starts = paragraphs.map((paragraph) => paragraph[3] || 0);
+const hasOp = (i, op) => kinds[i] === 3 && paragraphs[i][2].some((value, at) => at % 2 === 0 && value === op);
+const hasInsert = (i) => kinds[i] === 1 || starts[i] === 1 || hasOp(i, 1);
+const hasDelete = (i) => kinds[i] === 2 || starts[i] === 2 || hasOp(i, 2);
 
 // A section runs from one heading to the next.
 const sections = [];
@@ -228,24 +234,32 @@ paragraphs.forEach(([heading], i) => {
   if (hasDelete(i)) section.minus++;
 });
 
-// In "changes only", a changed provision keeps the provisions it hangs from.
+// In "changes only", a changed provision keeps the provisions it hangs from,
+// and a paragraph that carries on another keeps that one.
 const context = new Uint8Array(paragraphs.length);
 for (const { start, end } of sections) {
   for (let i = start; i < end; i++) {
     if (!kinds[i]) continue;
+    if (starts[i]) {
+      let before = i - 1;
+      while (before > start && kinds[before] === starts[i]) before--;
+      if (before >= start) context[before] = 1;
+    }
     let depth = paragraphs[i][1];
-    for (let up = i - 1; up > start && depth > 0; up--) {
+    for (let up = i - 1; up >= start && depth > 0 && !paragraphs[up][0]; up--) {
       if (paragraphs[up][1] < depth && kinds[up] !== 2) { context[up] = 1; depth = paragraphs[up][1]; }
     }
   }
 }
 
-function runsHtml(runs, lead) {
+const BREAK = ['', '<ins class="brk" title="A line break was added here">&para;</ins>', '<del class="brk" title="A line break was removed here">&para;</del>'];
+function runsHtml(i, lead) {
+  const runs = paragraphs[i][2];
   if (typeof runs === 'string') return lead(escape(runs));
-  let html = '';
-  for (let i = 0; i < runs.length; i += 2) {
-    const text = i === 0 && runs[0] === 0 ? lead(escape(runs[1])) : escape(runs[i + 1]);
-    html += runs[i] === 0 ? text : runs[i] === 1 ? `<ins>${text}</ins>` : `<del>${text}</del>`;
+  let html = BREAK[starts[i]];
+  for (let at = 0; at < runs.length; at += 2) {
+    const text = at === 0 && runs[0] === 0 ? lead(escape(runs[1])) : escape(runs[at + 1]);
+    html += runs[at] === 0 ? text : runs[at] === 1 ? `<ins>${text}</ins>` : `<del>${text}</del>`;
   }
   return html;
 }
@@ -253,29 +267,45 @@ function runsHtml(runs, lead) {
 const caption = (text) => text.replace(/^(“?(?:\([0-9A-Za-z]+\)|§ [0-9A-Za-z.–-]+) )([A-Z][^—“”]{1,90}\.—)/, '$1<span class="hd">$2</span>');
 const plain = (text) => text;
 
-function sectionHtml(section, n) {
-  let html = `<section class="sec${section.plus + section.minus ? '' : ' clean'}" id="s${n}">`;
-  let gap = 0;
-  const closeGap = () => { if (gap) { html += '</div>'; gap = 0; } };
+const state = { view: 'redline', opened: new Set() };
+
+// Before and After leave out the paragraphs the other version alone has, and
+// put back together a line that the other version cut in two. `last` is the
+// paragraph written last, which such a line carries on, even from the
+// section before.
+let last = null;
+function sectionParts(section, n) {
+  const other = state.view === 'before' ? 1 : state.view === 'after' ? 2 : 0;
+  const parts = [`<section class="sec${section.plus + section.minus ? '' : ' clean'}" id="s${n}">`];
+  let gap = false;
+  const closeGap = () => { if (gap) { parts.push('</div>'); gap = false; } };
   for (let i = section.start; i < section.end; i++) {
-    const [heading, depth, runs] = paragraphs[i];
-    if (heading) {
-      html += `<h2 class="h h${Math.min(heading, 4)} k${kinds[i]}" id="p${i}">${runsHtml(runs, plain)}</h2>`;
-      continue;
-    }
-    const quiet = !kinds[i] && !context[i];
+    const [heading, depth] = paragraphs[i];
+    if (other && kinds[i] === other) continue;
+    if (other && starts[i] === other && last) { last.body += runsHtml(i, plain); continue; }
+    const quiet = !heading && !kinds[i] && !context[i];
     if (!quiet) closeGap();
-    else if (!gap++) {
+    else if (!gap) {
+      gap = true;
       let length = 1;
       while (i + length < section.end && !kinds[i + length] && !context[i + length]) length++;
-      html += `<div class="gap d${Math.min(depth, 7)}"><button type="button">${plural(length, 'unchanged paragraph')}</button>`;
+      parts.push(`<div class="gap d${Math.min(depth, 7)}${state.opened.has(i) ? ' open' : ''}" data-at="${i}"><button type="button">${plural(length, 'unchanged paragraph')}</button>`);
     }
-    html += `<p class="p d${Math.min(depth, 7)} k${kinds[i]}" id="p${i}">${runsHtml(runs, caption)}</p>`;
+    last = heading
+      ? { open: `<h2 class="h h${Math.min(heading, 4)} k${kinds[i]}" id="p${i}">`, body: runsHtml(i, plain), close: '</h2>' }
+      : { open: `<p class="p d${Math.min(depth, 7)} k${kinds[i]}" id="p${i}">`, body: runsHtml(i, caption), close: '</p>' };
+    parts.push(last);
   }
   closeGap();
-  return html + '</section>';
+  parts.push('</section>');
+  return parts;
 }
-$('doc').innerHTML = sections.map(sectionHtml).join('');
+function draw() {
+  last = null;
+  const parts = sections.flatMap(sectionParts);
+  $('doc').innerHTML = parts.map((part) => (typeof part === 'string' ? part : part.open + part.body + part.close)).join('');
+}
+draw();
 
 // A change is a run of changed paragraphs with nothing unchanged between them.
 const changes = [];
@@ -326,7 +356,7 @@ $('toc').innerHTML = headed.map((entry) => {
   const name = escape(headingText(entry.start));
   const tally = (entry.plus ? `<span class="plus">+${entry.plus}</span>` : '') + (entry.minus ? `<span class="minus">&minus;${entry.minus}</span>` : '');
   const title = `${name}: ${plural(entry.plus, 'paragraph')} with insertions, ${entry.minus} with deletions`;
-  return `<li class="l${Math.min(entry.level, 4)}${state}" data-n="${entry.n}"><a href="#s${entry.n}" title="${title.replace(/"/g, '&quot;')}"><span class="name">${name}</span><span class="tally">${tally}</span></a></li>`;
+  return `<li class="l${Math.min(entry.level, 4)}${state}${entry.plus + entry.minus ? '' : ' clean'}" data-n="${entry.n}"><a href="#s${entry.n}" title="${title.replace(/"/g, '&quot;')}"><span class="name">${name}</span><span class="tally">${tally}</span></a></li>`;
 }).join('');
 const touched = headed.filter((entry) => entry.plus + entry.minus).length;
 $('outline-count').textContent = `${plural(headed.length, 'heading')}, ${number(touched)} with changes`;
@@ -350,15 +380,25 @@ let pageHeight = 1;
 
 function measure() {
   const scroll = window.scrollY;
-  const top = (element) => element.getBoundingClientRect().top + scroll;
   pageHeight = document.documentElement.scrollHeight;
-  sectionTops = sections.map((_, n) => top($('s' + n)));
-  changeTops = changes.map((i) => top($('p' + i)));
+  // What is not shown takes the place of the next thing that is, which keeps
+  // each list in the order of the page.
+  const tops = (ids) => {
+    const found = new Array(ids.length);
+    let next = pageHeight;
+    for (let at = ids.length - 1; at >= 0; at--) {
+      const element = $(ids[at]);
+      if (element?.offsetParent) next = element.getBoundingClientRect().top + scroll;
+      found[at] = next;
+    }
+    return found;
+  };
+  sectionTops = tops(sections.map((_, n) => 's' + n));
+  changeTops = tops(changes.map((i) => 'p' + i));
   marks = [];
   kinds.forEach((kind, i) => {
-    if (!kind) return;
-    const box = $('p' + i).getBoundingClientRect();
-    if (box.height) marks.push([box.top + scroll, box.height, hasDelete(i), hasInsert(i)]);
+    const box = kind ? $('p' + i)?.getBoundingClientRect() : null;
+    if (box?.height) marks.push([box.top + scroll, box.height, hasDelete(i), hasInsert(i)]);
   });
   drawMap();
   onScroll();
@@ -411,6 +451,10 @@ const lastAtOrBefore = (tops, y) => {
 const barHeight = () => document.querySelector('.bar').offsetHeight;
 let active = null;
 let ticking = false;
+// The change the arrows last went to, for as long as the page stays where
+// they left it: at the end of the page a change cannot reach the top.
+let pinned = null;
+const currentChange = (line) => (pinned && Math.abs(window.scrollY - pinned.scrollY) < 2 ? pinned.at : lastAtOrBefore(changeTops, line));
 
 function onScroll() {
   ticking = false;
@@ -428,50 +472,60 @@ function onScroll() {
     item?.scrollIntoView({ block: 'nearest' });
     active = item;
   }
-  const at = lastAtOrBefore(changeTops, line);
+  const at = currentChange(line);
   $('position').textContent = at < 0 ? plural(changes.length, 'change') : `Change ${number(at + 1)} of ${number(changes.length)}`;
 }
 window.addEventListener('scroll', () => { if (!ticking) { ticking = true; requestAnimationFrame(onScroll); } }, { passive: true });
 
 function step(direction) {
   const line = window.scrollY + barHeight() + 28;
-  const at = lastAtOrBefore(changeTops, direction > 0 ? line : line - 2);
-  const target = direction > 0 ? at + 1 : changeTops[at] < line - 2 ? at : at - 1;
+  const at = currentChange(line);
+  const shown = (index) => !!$('p' + changes[index])?.offsetParent;
+  // Going back from the middle of a change goes to its start first.
+  let target = direction > 0 || (!pinned && at >= 0 && changeTops[at] < line - 8) ? at + Math.max(direction, 0) : at - 1;
+  while (target >= 0 && target < changes.length && !shown(target)) target += direction;
   if (target < 0 || target >= changes.length) return;
   window.scrollTo({ top: changeTops[target] - barHeight() - 24 });
+  pinned = { at: target, scrollY: window.scrollY };
   for (let i = changes[target]; kinds[i]; i++) {
     const element = $('p' + i);
+    if (!element) continue;
     element.classList.remove('flash');
     void element.offsetWidth;
     element.classList.add('flash');
   }
+  onScroll();
 }
 $('next').addEventListener('click', () => step(1));
 $('prev').addEventListener('click', () => step(-1));
 
-function setView(view) {
-  document.body.classList.remove('view-redline', 'view-before', 'view-after');
-  document.body.classList.add('view-' + view);
-  for (const button of document.querySelectorAll('.seg button')) button.setAttribute('aria-pressed', button.dataset.view === view);
-  relayout();
-}
-// Keep the reader on the paragraph they were reading when the layout changes.
-function relayout() {
+// Keeps the paragraph at the top of the window where it is while the page
+// is drawn again.
+function keepingPlace(redraw) {
   const line = barHeight() + 28;
   const anchor = [...document.querySelectorAll('.h, .p')].find((element) => element.getBoundingClientRect().bottom > line);
   const before = anchor?.getBoundingClientRect().top;
+  redraw();
+  let at = anchor ? Number(anchor.id.slice(1)) : -1;
+  while (at >= 0 && !$('p' + at)?.offsetParent) at--;
+  if (at >= 0) window.scrollBy(0, $('p' + at).getBoundingClientRect().top - before);
+  pinned = null;
   measure();
-  if (anchor && anchor.getBoundingClientRect().height) window.scrollBy(0, anchor.getBoundingClientRect().top - before);
+}
+function setView(view) {
+  keepingPlace(() => {
+    state.view = view;
+    document.body.classList.remove('view-redline', 'view-before', 'view-after');
+    document.body.classList.add('view-' + view);
+    for (const button of document.querySelectorAll('.seg button')) button.setAttribute('aria-pressed', button.dataset.view === view);
+    draw();
+  });
 }
 document.querySelector('.seg').addEventListener('click', (event) => { if (event.target.dataset.view) setView(event.target.dataset.view); });
-$('only').addEventListener('change', (event) => {
-  document.body.classList.toggle('only', event.target.checked);
-  measure();
-  window.scrollTo({ top: Math.min(window.scrollY, document.documentElement.scrollHeight) });
-});
+$('only').addEventListener('change', (event) => keepingPlace(() => document.body.classList.toggle('only', event.target.checked)));
 $('doc').addEventListener('click', (event) => {
   const gap = event.target.closest('.gap > button')?.parentElement;
-  if (gap) { gap.classList.add('open'); measure(); }
+  if (gap) { state.opened.add(Number(gap.dataset.at)); gap.classList.add('open'); measure(); }
 });
 
 const scrollToMap = (event) => {
@@ -482,7 +536,7 @@ map.addEventListener('pointerdown', (event) => { map.setPointerCapture(event.poi
 map.addEventListener('pointermove', (event) => { if (event.buttons) scrollToMap(event); });
 
 document.addEventListener('keydown', (event) => {
-  if (event.target.matches('input[type="search"]') || event.metaKey || event.ctrlKey || event.altKey) return;
+  if (event.target.matches?.('input[type="search"]') || event.metaKey || event.ctrlKey || event.altKey) return;
   if (event.key === 'j' || event.key === 'n') step(1);
   else if (event.key === 'k' || event.key === 'p') step(-1);
   else if (event.key === 'c') $('only').click();

@@ -10,7 +10,7 @@ The example is a bill of the 118th U.S. Congress, H.R. 3935, as introduced in
 the House (773 pages in print) and as the House passed it six weeks later (928
 pages), after committee markup and floor amendments. The two texts are 823 KB
 and 991 KB. `inkdiff::diff` compares them in one call, in about 46 ms on an
-Apple M4 Max, and finds 829 insertions and 696 deletions.
+Apple M4 Max, and finds 826 insertions and 696 deletions.
 
 ```sh
 cd demos/redline
@@ -37,7 +37,8 @@ above it.
 | ![A passage with only the changes shown](screenshots/changes-only.png) | ![The later version, in a dark theme](screenshots/after-dark.png) |
 
 - **Redline, Before, After** show both versions with the changes marked, or
-  either version as it read.
+  either version as it read, line for line. Where a change split a line in
+  two or joined two lines, the redline marks the break with a pilcrow.
 - **Changes only** hides what did not change. A changed provision keeps the
   provisions it hangs from, so "(B) by striking..." still sits under its
   "(2) in subsection (c)...".
@@ -52,7 +53,8 @@ above it.
 
 `src/main.rs` calls `inkdiff::diff` on the two texts, whole. `src/paragraphs.rs`
 cuts the edits at line breaks into paragraphs and says of each whether it is
-unchanged, reworded, new or gone. The paragraphs are written as JSON into
+unchanged, reworded, new or gone, and whether it begins a line in both
+versions. A test reads both versions of the bill back from the paragraphs. The paragraphs are written as JSON into
 `src/page.html`, which draws everything else in the browser. There is no
 dependency other than inkdiff.
 

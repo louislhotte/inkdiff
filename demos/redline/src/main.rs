@@ -3,7 +3,7 @@
 mod paragraphs;
 
 use inkdiff::{Diff, diff};
-use paragraphs::{Kind, Paragraph, paragraphs, text};
+use paragraphs::{Kind, Paragraph, Start, paragraphs, text};
 use std::fmt::Write as _;
 use std::process::ExitCode;
 use std::time::Instant;
@@ -139,7 +139,8 @@ fn json(job: &Job, edits: &[Diff], micros: u128) -> String {
 
 /// `[heading, depth, "text"]` when nothing changed, otherwise
 /// `[heading, depth, [op, "text", op, "text", ...]]` with op 0 for text in
-/// both versions, 1 for inserted and 2 for deleted.
+/// both versions, 1 for inserted and 2 for deleted. A fourth item says the
+/// paragraph begins on a new line in one version only: 1 the new, 2 the old.
 fn paragraph_json(out: &mut String, paragraph: &Paragraph) {
     write!(out, "[{},{},", paragraph.heading, paragraph.depth).unwrap();
     if paragraph.kind == Kind::Same {
@@ -157,6 +158,11 @@ fn paragraph_json(out: &mut String, paragraph: &Paragraph) {
             quote(out, text(run));
         }
         out.push(']');
+    }
+    match paragraph.start {
+        Start::Both => {}
+        Start::NewOnly => out.push_str(",1"),
+        Start::OldOnly => out.push_str(",2"),
     }
     out.push(']');
 }
@@ -206,6 +212,16 @@ mod tests {
             out,
             r#"[0,0,"Kept."][0,1,[0,"Not later than ",2,"1 year",1,"180 days",0,"."]]"#
         );
+
+        let mut out = String::new();
+        for paragraph in paragraphs(&[
+            Diff::Equal("One"),
+            Diff::Insert("\n"),
+            Diff::Equal("two.\n"),
+        ]) {
+            paragraph_json(&mut out, &paragraph);
+        }
+        assert_eq!(out, r#"[0,0,"One"][0,0,[0,"two."],1]"#);
     }
 
     #[test]

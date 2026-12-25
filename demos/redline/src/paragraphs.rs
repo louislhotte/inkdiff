@@ -14,6 +14,16 @@ pub enum Kind {
     Deleted,
 }
 
+/// Whether a paragraph begins on a new line in both versions. One that does
+/// not carries on the paragraph before it in the other version: a line was
+/// split in two, or two lines were joined.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Start {
+    Both,
+    OldOnly,
+    NewOnly,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Paragraph<'a> {
     /// The number of `#` a heading starts with, 0 for body text.
@@ -21,6 +31,7 @@ pub struct Paragraph<'a> {
     /// Levels of indentation: four spaces or one tab each.
     pub depth: usize,
     pub kind: Kind,
+    pub start: Start,
     /// The text, without its heading marks or indentation.
     pub runs: Vec<Diff<'a>>,
 }
@@ -32,14 +43,20 @@ pub struct Paragraph<'a> {
 pub fn paragraphs<'a>(edits: &[Diff<'a>]) -> Vec<Paragraph<'a>> {
     let mut out = Vec::new();
     let mut runs = Vec::new();
+    let mut start = Start::Both;
+    // Whether nothing of the current line of each version has been read yet.
+    let (mut old_fresh, mut new_fresh) = (true, true);
     let mut edits = edits.iter().peekable();
     while let Some(&edit) = edits.next() {
         if let Diff::Equal(text) = edit {
             for (i, line) in text.split('\n').enumerate() {
                 if i > 0 {
-                    out.extend(paragraph(std::mem::take(&mut runs)));
+                    out.extend(paragraph(std::mem::take(&mut runs), start));
+                    (start, old_fresh, new_fresh) = (Start::Both, true, true);
                 }
                 runs.push(Diff::Equal(line));
+                old_fresh &= line.is_empty();
+                new_fresh &= line.is_empty();
             }
             continue;
         }
@@ -54,44 +71,51 @@ pub fn paragraphs<'a>(edits: &[Diff<'a>]) -> Vec<Paragraph<'a>> {
         }
         runs.extend(deleted.first().map(|line| Diff::Delete(line)));
         runs.extend(inserted.first().map(|line| Diff::Insert(line)));
+        old_fresh &= deleted.first().is_none_or(|line| line.is_empty());
+        new_fresh &= inserted.first().is_none_or(|line| line.is_empty());
         if deleted.len() < 2 && inserted.len() < 2 {
             continue;
         }
-        out.extend(paragraph(std::mem::take(&mut runs)));
-        let between = |lines: &[&'a str]| {
-            lines
+        out.extend(paragraph(std::mem::take(&mut runs), start));
+        for (lines, run) in [
+            (&deleted, Diff::Delete as fn(_) -> _),
+            (&inserted, Diff::Insert),
+        ] {
+            let between = lines
                 .get(1..lines.len().saturating_sub(1))
-                .unwrap_or_default()
-                .to_vec()
+                .unwrap_or_default();
+            out.extend(
+                between
+                    .iter()
+                    .filter_map(|line| paragraph(vec![run(line)], Start::Both)),
+            );
+        }
+        old_fresh |= deleted.len() > 1;
+        new_fresh |= inserted.len() > 1;
+        start = match (old_fresh, new_fresh) {
+            (true, false) => Start::OldOnly,
+            (false, true) => Start::NewOnly,
+            _ => Start::Both,
         };
-        out.extend(
-            between(&deleted)
-                .into_iter()
-                .filter_map(|line| paragraph(vec![Diff::Delete(line)])),
-        );
-        out.extend(
-            between(&inserted)
-                .into_iter()
-                .filter_map(|line| paragraph(vec![Diff::Insert(line)])),
-        );
-        runs.extend(
-            deleted
-                .last()
-                .filter(|_| deleted.len() > 1)
-                .map(|line| Diff::Delete(line)),
-        );
-        runs.extend(
-            inserted
-                .last()
-                .filter(|_| inserted.len() > 1)
-                .map(|line| Diff::Insert(line)),
-        );
+        for (lines, run) in [
+            (&deleted, Diff::Delete as fn(_) -> _),
+            (&inserted, Diff::Insert),
+        ] {
+            runs.extend(
+                lines
+                    .last()
+                    .filter(|_| lines.len() > 1)
+                    .map(|line| run(line)),
+            );
+        }
+        old_fresh &= deleted.len() < 2 || deleted.last().is_none_or(|line| line.is_empty());
+        new_fresh &= inserted.len() < 2 || inserted.last().is_none_or(|line| line.is_empty());
     }
-    out.extend(paragraph(runs));
+    out.extend(paragraph(runs, start));
     out
 }
 
-fn paragraph(mut runs: Vec<Diff<'_>>) -> Option<Paragraph<'_>> {
+fn paragraph(mut runs: Vec<Diff<'_>>, start: Start) -> Option<Paragraph<'_>> {
     let in_new = |run: &Diff| !matches!(run, Diff::Delete(_));
     let in_old = |run: &Diff| !matches!(run, Diff::Insert(_));
     let (indent, heading) = if runs.iter().any(|run| in_new(run) && !text(run).is_empty()) {
@@ -101,16 +125,33 @@ fn paragraph(mut runs: Vec<Diff<'_>>) -> Option<Paragraph<'_>> {
     };
 
     // Each version sheds its own marks: they can differ, as when a heading
-    // moves down a level.
-    let (mut old_shed, mut new_shed) = (false, false);
+    // moves down a level. A `#` after indentation is text, not a mark.
+    // A version in which the paragraph does not begin a line has none to shed.
+    let (mut old_shed, mut new_shed) = (start == Start::NewOnly, start == Start::OldOnly);
+    let (mut old_indented, mut new_indented) = (false, false);
     runs.retain_mut(|run| {
-        let at_line_start = match run {
-            Diff::Equal(_) => !old_shed && !new_shed,
-            Diff::Delete(_) => !old_shed,
-            Diff::Insert(_) => !new_shed,
+        let (at_line_start, indented) = match run {
+            Diff::Equal(_) => (!old_shed && !new_shed, old_indented || new_indented),
+            Diff::Delete(_) => (!old_shed, old_indented),
+            Diff::Insert(_) => (!new_shed, new_indented),
         };
         if at_line_start {
-            *run = with_text(run, without_marks(text(run)));
+            let unindented = text(run).trim_start_matches([' ', '\t']);
+            if unindented.len() < text(run).len() {
+                old_indented |= in_old(run);
+                new_indented |= in_new(run);
+            }
+            let hashes = if indented || unindented.len() < text(run).len() {
+                ""
+            } else {
+                "#"
+            };
+            *run = with_text(
+                run,
+                unindented
+                    .trim_start_matches(hashes)
+                    .trim_start_matches(' '),
+            );
         }
         if !text(run).is_empty() {
             old_shed |= in_old(run);
@@ -118,28 +159,27 @@ fn paragraph(mut runs: Vec<Diff<'_>>) -> Option<Paragraph<'_>> {
         }
         !text(run).is_empty()
     });
+    if runs.iter().all(|run| text(run).trim().is_empty()) {
+        return None;
+    }
 
-    let kind = match &runs[..] {
-        [] => return None,
-        all if all.iter().all(|run| matches!(run, Diff::Equal(_))) => Kind::Same,
-        all if all.iter().all(|run| matches!(run, Diff::Insert(_))) => Kind::Inserted,
-        all if all.iter().all(|run| matches!(run, Diff::Delete(_))) => Kind::Deleted,
-        _ => Kind::Changed,
+    let all = |wanted: fn(&Diff) -> bool| runs.iter().all(wanted);
+    let kind = if all(|run| matches!(run, Diff::Insert(_))) {
+        Kind::Inserted
+    } else if all(|run| matches!(run, Diff::Delete(_))) {
+        Kind::Deleted
+    } else if all(|run| matches!(run, Diff::Equal(_))) && start == Start::Both {
+        Kind::Same
+    } else {
+        Kind::Changed
     };
     Some(Paragraph {
         heading,
         depth: indent / 4,
         kind,
+        start,
         runs,
     })
-}
-
-fn without_marks(text: &str) -> &str {
-    let unindented = text.trim_start_matches([' ', '\t']);
-    if unindented.len() < text.len() {
-        return unindented;
-    }
-    text.trim_start_matches('#').trim_start_matches(' ')
 }
 
 /// The columns of indentation, then the number of `#`, that a line starts with.
@@ -340,5 +380,110 @@ mod tests {
     fn a_hash_inside_body_text_is_kept() {
         let all = paragraphs(&[Equal("    #1 priority.\n")]);
         assert_eq!(all[0].runs, [Equal("#1 priority.")]);
+        let all = paragraphs(&[
+            Equal("    "),
+            Delete("foo bar"),
+            Insert("#1 priority"),
+            Equal("\n"),
+        ]);
+        assert_eq!(all[0].runs, [Delete("foo bar"), Insert("#1 priority")]);
+    }
+
+    #[test]
+    fn a_line_split_in_two_is_one_paragraph_of_the_old_version() {
+        let all = paragraphs(&[
+            Equal("(a) First.\n("),
+            Insert("b) Brand new.\n(c"),
+            Equal(") Second.\n"),
+        ]);
+        let shape: Vec<_> = all.iter().map(|p| (p.kind, p.start, &p.runs[..])).collect();
+        assert_eq!(
+            shape,
+            [
+                (Kind::Same, Start::Both, &[Equal("(a) First.")][..]),
+                (
+                    Kind::Changed,
+                    Start::Both,
+                    &[Equal("("), Insert("b) Brand new.")][..]
+                ),
+                (
+                    Kind::Changed,
+                    Start::NewOnly,
+                    &[Insert("(c"), Equal(") Second.")][..]
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn two_lines_joined_into_one_are_a_change() {
+        let all = paragraphs(&[
+            Equal("First"),
+            Delete("\n    "),
+            Insert(" "),
+            Equal("second.\n"),
+        ]);
+        let shape: Vec<_> = all.iter().map(|p| (p.kind, p.start, &p.runs[..])).collect();
+        assert_eq!(
+            shape,
+            [
+                (
+                    Kind::Changed,
+                    Start::Both,
+                    &[Equal("First"), Insert(" ")][..]
+                ),
+                (Kind::Changed, Start::OldOnly, &[Equal("second.")][..]),
+            ]
+        );
+    }
+
+    /// Reads each version of the bill back from the paragraphs: every line
+    /// of it, in order, with the paragraphs the other version cut in two
+    /// put back together.
+    #[test]
+    fn each_version_of_the_bill_reads_back_line_for_line() {
+        let old = include_str!("../data/hr3935-introduced.txt");
+        let new = include_str!("../data/hr3935-engrossed.txt");
+        let all = paragraphs(&diff(old, new));
+        let versions = [
+            (
+                old,
+                Kind::Inserted,
+                Start::NewOnly,
+                (|run| !matches!(run, Insert(_))) as fn(&Diff) -> bool,
+            ),
+            (new, Kind::Deleted, Start::OldOnly, |run| {
+                !matches!(run, Delete(_))
+            }),
+        ];
+        for (source, absent, carries_on, in_version) in versions {
+            let mut lines: Vec<String> = Vec::new();
+            for paragraph in all.iter().filter(|paragraph| paragraph.kind != absent) {
+                let own: String = paragraph
+                    .runs
+                    .iter()
+                    .filter(|run| in_version(run))
+                    .map(text)
+                    .collect();
+                match lines.last_mut() {
+                    Some(last) if paragraph.start == carries_on => last.push_str(&own),
+                    _ => lines.push(own),
+                }
+            }
+            let expected: Vec<&str> = source
+                .lines()
+                .map(|line| line.trim_start_matches(['#', ' ']))
+                .collect();
+            assert_eq!(lines.len(), expected.len());
+            for (line, expected) in lines.iter().zip(expected) {
+                assert_eq!(line, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn lines_that_hold_only_spaces_are_not_paragraphs() {
+        let all = paragraphs(&[Equal("A\r\n\r\n   \nB\r\n")]);
+        assert_eq!(all.len(), 2);
     }
 }
