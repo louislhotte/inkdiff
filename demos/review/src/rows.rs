@@ -14,7 +14,8 @@ pub type Line<'a> = Vec<Span<'a>>;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Row<'a> {
-    Same(&'a str),
+    /// A line that reads the same in both versions.
+    Same(Line<'a>),
     /// An old line and the new line that took its place.
     Changed {
         old: Line<'a>,
@@ -26,8 +27,9 @@ pub enum Row<'a> {
     Inserted(Line<'a>),
 }
 
-/// Lines that share text the diff left in place sit on the same row. Lines
-/// between two such rows are paired in order, old with new.
+/// Lines that share text the diff left in place, or the line break that ends
+/// them, sit on the same row. Lines between two such rows are paired in
+/// order, old with new.
 pub fn rows<'a>(edits: &[Diff<'a>]) -> Vec<Row<'a>> {
     let (old, new, links) = lines(edits);
     let mut out = Vec::new();
@@ -36,7 +38,7 @@ pub fn rows<'a>(edits: &[Diff<'a>]) -> Vec<Row<'a>> {
     for (to_i, to_j) in links.into_iter().chain(ends) {
         while i < to_i || j < to_j {
             out.push(match (i < to_i, j < to_j) {
-                (true, true) => changed(&old[i], &new[j], false),
+                (true, true) => pair(&old[i], &new[j], false),
                 (true, false) => Row::Deleted(old[i].clone()),
                 _ => Row::Inserted(new[j].clone()),
             });
@@ -44,7 +46,7 @@ pub fn rows<'a>(edits: &[Diff<'a>]) -> Vec<Row<'a>> {
             j += usize::from(j < to_j);
         }
         if i < old.len() && j < new.len() {
-            out.push(changed(&old[i], &new[j], true));
+            out.push(pair(&old[i], &new[j], true));
             i += 1;
             j += 1;
         }
@@ -52,39 +54,30 @@ pub fn rows<'a>(edits: &[Diff<'a>]) -> Vec<Row<'a>> {
     out
 }
 
-fn changed<'a>(old: &Line<'a>, new: &Line<'a>, linked: bool) -> Row<'a> {
-    let whole = |line: &Line<'a>| match line[..] {
-        [] => Some(""),
-        [
-            Span {
-                changed: false,
-                text,
-            },
-        ] => Some(text),
-        _ => None,
-    };
-    if let (Some(old), Some(new)) = (whole(old), whole(new))
-        && old == new
-    {
-        return Row::Same(new);
+fn pair<'a>(old: &Line<'a>, new: &Line<'a>, linked: bool) -> Row<'a> {
+    let untouched = |line: &Line| line.iter().all(|span| !span.changed);
+    if untouched(old) && untouched(new) && text_of(old) == text_of(new) {
+        return Row::Same(new.clone());
     }
+    let spaces = |c: &char| matches!(c, ' ' | '\t');
     let blank = |line: &Line| {
         line.iter()
-            .all(|span| !span.changed || span.text.trim_matches([' ', '\t']).is_empty())
+            .all(|span| !span.changed || span.text.chars().all(|c| spaces(&c)))
+    };
+    let unspaced = |line: &Line| {
+        text_of(line)
+            .chars()
+            .filter(|c| !spaces(c))
+            .collect::<String>()
     };
     Row::Changed {
         old: old.clone(),
         new: new.clone(),
-        spacing_only: linked
-            && blank(old)
-            && blank(new)
-            && text_of(old)
-                .split_whitespace()
-                .eq(text_of(new).split_whitespace()),
+        spacing_only: linked && blank(old) && blank(new) && unspaced(old) == unspaced(new),
     }
 }
 
-fn text_of(line: &Line) -> String {
+pub fn text_of(line: &Line) -> String {
     line.iter().map(|span| span.text).collect()
 }
 
@@ -100,9 +93,21 @@ fn lines<'a>(edits: &[Diff<'a>]) -> (Vec<Line<'a>>, Vec<Line<'a>>, Vec<Link>) {
             Diff::Delete(text) => (text, true, false),
             Diff::Insert(text) => (text, false, true),
         };
-        let pieces = text.split('\n').count();
         for (n, piece) in text.split('\n').enumerate() {
+            let mut link = |old: &[Line], new: &[Line]| {
+                let link = (old.len() - 1, new.len() - 1);
+                if links
+                    .last()
+                    .is_none_or(|last| last.0 < link.0 && last.1 < link.1)
+                {
+                    links.push(link);
+                }
+            };
             if n > 0 {
+                // Two lines that end at the same line break belong together.
+                if in_old && in_new {
+                    link(&old, &new);
+                }
                 if in_old {
                     old.push(Line::new());
                 }
@@ -110,25 +115,21 @@ fn lines<'a>(edits: &[Diff<'a>]) -> (Vec<Line<'a>>, Vec<Line<'a>>, Vec<Link>) {
                     new.push(Line::new());
                 }
             }
+            if piece.is_empty() {
+                continue;
+            }
             let span = Span {
                 changed: !(in_old && in_new),
                 text: piece,
             };
-            if in_old && !piece.is_empty() {
+            if in_old {
                 old.last_mut().unwrap().push(span);
             }
-            if in_new && !piece.is_empty() {
+            if in_new {
                 new.last_mut().unwrap().push(span);
             }
-            // A piece between two line breaks of the same edit is a whole
-            // line of both versions, even when it is empty.
-            let whole_line = n > 0 && n + 1 < pieces;
-            let link = (old.len() - 1, new.len() - 1);
-            let free = links
-                .last()
-                .is_none_or(|last| last.0 < link.0 && last.1 < link.1);
-            if in_old && in_new && free && (whole_line || !piece.is_empty()) {
-                links.push(link);
+            if in_old && in_new {
+                link(&old, &new);
             }
         }
     }
@@ -161,17 +162,20 @@ mod tests {
         }
     }
 
+    fn same(text: &str) -> Row<'_> {
+        Row::Same(if text.is_empty() {
+            vec![]
+        } else {
+            vec![kept(text)]
+        })
+    }
+
     #[test]
     fn identical_files_are_all_the_same() {
         let text = "fn main() {\n\n    run();\n}\n";
         assert_eq!(
             rows(&diff(text, text)),
-            [
-                Row::Same("fn main() {"),
-                Row::Same(""),
-                Row::Same("    run();"),
-                Row::Same("}")
-            ]
+            [same("fn main() {"), same(""), same("    run();"), same("}")]
         );
     }
 
@@ -193,13 +197,13 @@ mod tests {
         assert_eq!(
             rows(&edits),
             [
-                Row::Same("a"),
+                same("a"),
                 Row::Changed {
                     old: vec![kept("let x = "), edited("1"), kept(";")],
                     new: vec![kept("let x = "), edited("2"), kept(";")],
                     spacing_only: false,
                 },
-                Row::Same("b"),
+                same("b"),
             ]
         );
     }
@@ -216,12 +220,12 @@ mod tests {
         assert_eq!(
             rows(&edits),
             [
-                Row::Same("a"),
+                same("a"),
                 Row::Inserted(vec![edited("b")]),
                 Row::Inserted(vec![edited("c")]),
-                Row::Same("d"),
+                same("d"),
                 Row::Deleted(vec![edited("e")]),
-                Row::Same("f"),
+                same("f"),
             ]
         );
     }
@@ -237,7 +241,7 @@ mod tests {
         assert_eq!(
             rows(&edits),
             [
-                Row::Same("if ok {"),
+                same("if ok {"),
                 Row::Changed {
                     old: vec![kept("run();")],
                     new: vec![edited("    "), kept("run();")],
@@ -259,7 +263,7 @@ mod tests {
         assert_eq!(
             rows(&edits),
             [
-                Row::Same("a"),
+                same("a"),
                 Row::Changed {
                     old: vec![edited("one")],
                     new: vec![edited("uno")],
@@ -271,7 +275,7 @@ mod tests {
                     spacing_only: false
                 },
                 Row::Deleted(vec![edited("three")]),
-                Row::Same("b"),
+                same("b"),
             ]
         );
     }
@@ -293,9 +297,72 @@ mod tests {
     }
 
     #[test]
+    fn a_line_in_several_kept_pieces_is_still_the_same() {
+        let edits = [
+            Equal("a\n    Other"),
+            Insert(" = 2,\n    Last"),
+            Equal(",\n}\n"),
+        ];
+        assert_eq!(
+            rows(&edits),
+            [
+                same("a"),
+                Row::Changed {
+                    old: vec![kept("    Other"), kept(",")],
+                    new: vec![kept("    Other"), edited(" = 2,")],
+                    spacing_only: false,
+                },
+                Row::Inserted(vec![edited("    Last"), kept(",")]),
+                same("}"),
+            ]
+        );
+        assert_eq!(rows(&[Equal("x = "), Insert("\n"), Equal("1\n")]).len(), 2);
+        assert_eq!(
+            rows(&[
+                Equal("a"),
+                Insert("b\nc"),
+                Equal("\nd"),
+                Delete("e"),
+                Equal("f\n")
+            ])[1],
+            Row::Inserted(vec![edited("c")])
+        );
+    }
+
+    #[test]
+    fn a_blank_line_between_two_added_lines_stays_put() {
+        let edits = [
+            Equal("alpha\n"),
+            Insert("beta\n"),
+            Equal("\n"),
+            Insert("gamma\n"),
+            Equal("omega\n"),
+        ];
+        assert_eq!(
+            rows(&edits),
+            [
+                same("alpha"),
+                Row::Inserted(vec![edited("beta")]),
+                same(""),
+                Row::Inserted(vec![edited("gamma")]),
+                same("omega")
+            ]
+        );
+    }
+
+    #[test]
+    fn a_carriage_return_is_not_spacing() {
+        let edits = [Equal("ab"), Delete("\r"), Equal("\n")];
+        let [Row::Changed { spacing_only, .. }] = &rows(&edits)[..] else {
+            panic!("one changed row expected");
+        };
+        assert!(!spacing_only);
+    }
+
+    #[test]
     fn a_missing_final_line_break_adds_no_row() {
-        assert_eq!(rows(&[Equal("a"), Delete("\n")]), [Row::Same("a")]);
-        assert_eq!(rows(&[Equal("a\nb")]), [Row::Same("a"), Row::Same("b")]);
+        assert_eq!(rows(&[Equal("a"), Delete("\n")]), [same("a")]);
+        assert_eq!(rows(&[Equal("a\nb")]), [same("a"), same("b")]);
     }
 
     #[test]
@@ -305,9 +372,9 @@ mod tests {
         let (mut old_lines, mut new_lines) = (Vec::new(), Vec::new());
         for row in rows(&diff(old, new)) {
             match row {
-                Row::Same(text) => {
-                    old_lines.push(text.to_string());
-                    new_lines.push(text.to_string());
+                Row::Same(line) => {
+                    old_lines.push(text_of(&line));
+                    new_lines.push(text_of(&line));
                 }
                 Row::Changed { old, new, .. } => {
                     old_lines.push(text_of(&old));

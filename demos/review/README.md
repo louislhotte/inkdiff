@@ -57,6 +57,6 @@ as JSON into `src/page.html`, which draws the rest in the browser. It needs
 
 ## Limits
 
-- Files that are not UTF-8 are listed but not compared.
+- Files that are not UTF-8 text, and submodules, are listed but not compared.
 - A line that moved to another place is shown as removed there and added here.
 - There is no syntax colouring.

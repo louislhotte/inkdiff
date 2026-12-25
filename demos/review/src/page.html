@@ -102,7 +102,7 @@ main { padding: 28px 28px 120px; min-width: 0; }
 .ledger small { color: var(--ink-2); font-size: 12px; }
 .note { margin: 20px 0 0; color: var(--ink-2); font-size: 13px; max-width: 70ch; }
 
-.file { margin-top: 18px; background: var(--paper); border: 1px solid var(--rule); border-radius: 8px; }
+.file { scroll-margin-top: calc(var(--bar-h) + 12px); margin-top: 18px; background: var(--paper); border: 1px solid var(--rule); border-radius: 8px; }
 .file-head {
   position: sticky; top: var(--bar-h); z-index: 2; display: flex; align-items: center; gap: 10px;
   padding: 8px 12px; background: var(--paper); border-bottom: 1px solid var(--rule); border-radius: 8px 8px 0 0;
@@ -224,11 +224,12 @@ function lineHtml(spans) {
   const whole = spans.every((text, at) => at % 2 || !text);
   return spans.map((text, at) => (at % 2 && text && !whole ? `<mark>${escape(text)}</mark>` : escape(text))).join('') || '&#8203;';
 }
+const plainHtml = (spans) => escape(spans.join('')) || '&#8203;';
 const tone = (kind, side) => (kind === SAME ? '' : kind === SPACING ? 'space' : side === 'old' ? 'del' : 'add');
 
 function unifiedRows(file, from, to) {
   let html = '';
-  const both = (row, tone, mark) => `<tr${tone}${mark}><td class="n">${row.oldNumber}</td><td class="n">${row.newNumber}</td><td class="c">${lineHtml(row.new)}</td></tr>`;
+  const both = (row, tone, mark) => `<tr${tone}${mark}><td class="n">${row.oldNumber}</td><td class="n">${row.newNumber}</td><td class="c">${tone ? lineHtml(row.new) : plainHtml(row.new)}</td></tr>`;
   for (let i = from; i < to; ) {
     const kind = kindOf(file.rows[i]);
     const starts = kind !== SAME && (i === from || kindOf(file.rows[i - 1]) === SAME) ? ' data-change' : '';
@@ -262,7 +263,8 @@ function splitRows(file, from, to) {
     const kind = kindOf(row);
     const starts = kind !== SAME && (i === from || kindOf(file.rows[i - 1]) === SAME);
     const side = (name, lineNumber) => {
-      const spans = kind === SAME ? row.new : row[name];
+      if (kind === SAME) return `<td class="n">${lineNumber}</td><td class="c">${plainHtml(row.new)}</td>`;
+      const spans = row[name];
       if (!spans) return '<td class="n none"></td><td class="c none"></td>';
       return `<td class="n ${tone(kind, name)}">${lineNumber}</td><td class="c ${tone(kind, name)}">${lineHtml(spans)}</td>`;
     };
@@ -308,11 +310,13 @@ const tally = (file) => (file.added ? `<span class="plus">+${number(file.added)}
 function bodyHtml(file) {
   if (file.binary) return '<p class="empty">Not text, so not compared.</p>';
   if (!file.rows.some((row) => kindOf(row) !== SAME)) {
-    return `<p class="empty">${file.spaced ? 'Only spacing changed.' : 'The text is the same in both versions.'}</p>`;
+    const what = file.spaced ? 'Only spacing changed.' : file.ending ? 'Only the line break at the end of the file changed.' : 'The text is the same in both versions.';
+    return `<p class="empty">${what}</p>`;
   }
   return tableHtml(file);
 }
 function draw() {
+  pinned = null;
   const top = window.scrollY;
   data.files.forEach((file, n) => { $('body' + n).innerHTML = bodyHtml(file); });
   window.scrollTo(0, top);
@@ -345,11 +349,12 @@ const listItems = [...$('file-list').children];
 const total = (key) => data.files.reduce((sum, file) => sum + file[key], 0);
 const milliseconds = data.micros / 1000;
 const time = milliseconds < 10 ? `${milliseconds.toFixed(2)} ms` : `${Math.round(milliseconds)} ms`;
-document.title = `Review: ${data.title}`;
-$('bar-title').textContent = data.title;
+const title = data.title || 'A change without a subject';
+document.title = `Review: ${title}`;
+$('bar-title').textContent = title;
 $('summary').innerHTML = `
   <p class="eyebrow">Review</p>
-  <h1>${escape(data.title)}</h1>
+  <h1>${escape(title)}</h1>
   <p class="refs"><span class="ref">${escape(data.head.name)}${data.head.name === data.head.hash ? '' : ` <small>${data.head.hash}</small>`}</span> into
     <span class="ref">${escape(data.base.name)}${data.base.name === data.base.hash ? '' : ` <small>${data.base.hash}</small>`}</span>
     <span>${plural(data.commits.length, 'commit')}</span></p>
@@ -373,6 +378,7 @@ $('cards').addEventListener('click', (event) => {
   } else if (shut) {
     $('f' + shut.dataset.shut).classList.toggle('shut');
   }
+  pinned = null;
   onScroll();
 });
 $('find').addEventListener('input', (event) => {
@@ -386,6 +392,10 @@ const barHeight = () => document.querySelector('.bar').offsetHeight;
 const changes = () => [...document.querySelectorAll('.file:not(.shut) [data-change]')];
 let active = null;
 let ticking = false;
+// The change the arrows last went to, for as long as the page stays where
+// they left it: at the end of the page a change cannot reach the top.
+let pinned = null;
+const pinnedAt = () => (pinned && Math.abs(window.scrollY - pinned.scrollY) < 2 ? pinned.at : -1);
 function onScroll() {
   ticking = false;
   const line = barHeight() + 60;
@@ -399,7 +409,7 @@ function onScroll() {
     active = item;
   }
   const all = changes();
-  const passed = all.filter((row) => row.getBoundingClientRect().top <= line).length;
+  const passed = pinnedAt() >= 0 ? pinnedAt() + 1 : all.filter((row) => row.getBoundingClientRect().top <= line).length;
   $('position').textContent = passed ? `Change ${number(passed)} of ${number(all.length)}` : plural(all.length, 'change');
 }
 window.addEventListener('scroll', () => { if (!ticking) { ticking = true; requestAnimationFrame(onScroll); } }, { passive: true });
@@ -408,11 +418,14 @@ function step(direction) {
   const line = barHeight() + 60;
   const all = changes();
   const tops = all.map((row) => row.getBoundingClientRect().top);
-  const target = direction > 0 ? tops.findIndex((top) => top > line + 1) : tops.findLastIndex((top) => top < line - 1);
-  if (target < 0) return;
+  const byPlace = direction > 0 ? tops.findIndex((top) => top > line + 1) : tops.findLastIndex((top) => top < line - 1);
+  const target = pinnedAt() >= 0 ? pinnedAt() + direction : byPlace;
+  if (target < 0 || target >= all.length) return;
   document.querySelector('tr.here')?.classList.remove('here');
   all[target].classList.add('here');
   window.scrollBy({ top: tops[target] - line + 1 });
+  pinned = { at: target, scrollY: window.scrollY };
+  onScroll();
 }
 $('next').addEventListener('click', () => step(1));
 $('prev').addEventListener('click', () => step(-1));
@@ -425,7 +438,7 @@ function setLayout(layout) {
 document.querySelector('.seg').addEventListener('click', (event) => { if (event.target.dataset.layout) setLayout(event.target.dataset.layout); });
 $('spacing').addEventListener('change', (event) => { state.hideSpacing = event.target.checked; draw(); });
 document.addEventListener('keydown', (event) => {
-  if (event.target.matches('input[type="search"]') || event.metaKey || event.ctrlKey || event.altKey) return;
+  if (event.target.matches?.('input[type="search"]') || event.metaKey || event.ctrlKey || event.altKey) return;
   if (event.key === 'j' || event.key === 'n') step(1);
   else if (event.key === 'k' || event.key === 'p') step(-1);
   else if (event.key === 'u') setLayout('unified');

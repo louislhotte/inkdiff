@@ -5,7 +5,7 @@
 mod rows;
 
 use inkdiff::diff;
-use rows::{Line, Row, rows};
+use rows::{Line, Row, rows, text_of};
 use std::fmt::Write as _;
 use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
@@ -180,11 +180,13 @@ fn review(job: &Job) -> Result<(String, String), String> {
     )?;
     for (i, commit) in log.lines().enumerate() {
         out.push_str(if i > 0 { ",[" } else { "[" });
-        for (n, field) in commit.splitn(3, '\t').enumerate() {
+        // Hash, date and subject; a commit can have no subject.
+        let mut fields = commit.splitn(3, '\t');
+        for n in 0..3 {
             if n > 0 {
                 out.push(',');
             }
-            quote(&mut out, field);
+            quote(&mut out, fields.next().unwrap_or_default());
         }
         out.push(']');
     }
@@ -210,16 +212,19 @@ fn review(job: &Job) -> Result<(String, String), String> {
     let files = changed_files(&String::from_utf8_lossy(&listing));
     let (mut spent, mut bytes) = (Duration::ZERO, 0);
     for (i, (status, path, from)) in files.iter().enumerate() {
-        let show = |commit: &str, path: &str| git(repo, &["show", &format!("{commit}:{path}")]);
-        let old = if *status == 'A' {
-            Vec::new()
-        } else {
-            show(&fork, from.as_ref().unwrap_or(path))?
+        // What git cannot show as UTF-8 text is listed and not compared: a
+        // binary file, a submodule, a path that is not UTF-8 itself.
+        let show = |commit: &str, path: &str| {
+            let shown = git(repo, &["cat-file", "blob", &format!("{commit}:{path}")]).ok();
+            shown.and_then(|bytes| String::from_utf8(bytes).ok())
         };
-        let new = if *status == 'D' {
-            Vec::new()
-        } else {
-            show(&head, path)?
+        let old = match status {
+            'A' => Some(String::new()),
+            _ => show(&fork, from.as_ref().unwrap_or(path)),
+        };
+        let new = match status {
+            'D' => Some(String::new()),
+            _ => show(&head, path),
         };
         if i > 0 {
             out.push(',');
@@ -231,23 +236,29 @@ fn review(job: &Job) -> Result<(String, String), String> {
             quote(&mut out, from);
         }
         write!(out, ",\"status\":\"{status}\"").unwrap();
-        match (std::str::from_utf8(&old), std::str::from_utf8(&new)) {
-            (Ok(old), Ok(new)) => {
-                let start = Instant::now();
-                let edits = diff(old, new);
-                spent += start.elapsed();
-                bytes += old.len() + new.len();
-                out.push_str(",\"rows\":[");
-                for (n, row) in rows(&edits).iter().enumerate() {
-                    if n > 0 {
-                        out.push(',');
-                    }
-                    row_json(&mut out, row);
-                }
-                out.push_str("]}");
+        let (Some(old), Some(new)) = (old, new) else {
+            out.push_str(",\"binary\":true}");
+            continue;
+        };
+        let start = Instant::now();
+        let edits = diff(&old, &new);
+        spent += start.elapsed();
+        bytes += old.len() + new.len();
+        let rows = rows(&edits);
+        out.push_str(",\"rows\":[");
+        for (n, row) in rows.iter().enumerate() {
+            if n > 0 {
+                out.push(',');
             }
-            _ => out.push_str(",\"binary\":true}"),
+            row_json(&mut out, row);
         }
+        out.push(']');
+        // Every line reads the same, yet the files differ: one of them ends
+        // with a line break and the other does not.
+        if old != new && rows.iter().all(|row| matches!(row, Row::Same(_))) {
+            out.push_str(",\"ending\":true");
+        }
+        out.push('}');
     }
     write!(
         out,
@@ -269,7 +280,7 @@ fn review(job: &Job) -> Result<(String, String), String> {
 /// removed and `[3, new]` for a line added.
 fn row_json(out: &mut String, row: &Row) {
     match row {
-        Row::Same(text) => quote(out, text),
+        Row::Same(line) => quote(out, &text_of(line)),
         Row::Changed {
             old,
             new,
@@ -422,17 +433,24 @@ mod tests {
         run(&["init", "--quiet", "--initial-branch=main"]);
         write("kept.txt", "one\ntwo\nthree\n");
         write("gone.txt", "bye\n");
+        write("ending.txt", "x\ny");
         write("moved.txt", "a\nb\nc\nd\ne\nf\ng\nh\n");
         std::fs::write(dir.join("image.bin"), [0xff, 0xfe, 0x00]).unwrap();
         run(&["add", "."]);
         run(&["commit", "--quiet", "-m", "start"]);
         run(&["checkout", "--quiet", "-b", "topic"]);
+        write("ending.txt", "x\ny\n");
+        run(&["add", "ending.txt"]);
+        run(&["commit", "--quiet", "--allow-empty-message", "-m", ""]);
         write("kept.txt", "one\n2\nthree\n");
         write("added.txt", "hello\n");
         std::fs::remove_file(dir.join("gone.txt")).unwrap();
         std::fs::rename(dir.join("moved.txt"), dir.join("renamed.txt")).unwrap();
         std::fs::write(dir.join("image.bin"), [0xff, 0xfe, 0x01]).unwrap();
         run(&["add", "-A"]);
+        let start = String::from_utf8(run(&["rev-parse", "HEAD"])).unwrap();
+        let submodule = format!("160000,{},sub", start.trim());
+        run(&["update-index", "--add", "--cacheinfo", &submodule]);
         run(&["commit", "--quiet", "-m", "change \"things\""]);
 
         let job = Job {
@@ -472,6 +490,18 @@ mod tests {
             ),
             "{json}"
         );
-        assert!(json.contains(r#""git":{"added":2,"deleted":2}"#), "{json}");
+        assert!(
+            json.contains(r#"{"path":"ending.txt","status":"M","rows":["x","y"],"ending":true}"#),
+            "{json}"
+        );
+        assert!(
+            json.contains(r#"{"path":"sub","status":"A","binary":true}"#),
+            "{json}"
+        );
+        assert!(
+            json.contains(r#"",""],[""#),
+            "a commit without a subject keeps its three fields: {json}"
+        );
+        assert!(json.contains(r#""git":{"added":4,"deleted":3}"#), "{json}");
     }
 }
