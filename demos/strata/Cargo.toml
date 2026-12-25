@@ -1,0 +1,11 @@
+[package]
+name = "strata"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.88"
+description = "When every passage of a file was written, from its git history, built on inkdiff"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+inkdiff = { path = "../.." }

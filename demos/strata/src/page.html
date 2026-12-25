@@ -1,0 +1,465 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Strata</title>
+<style>
+/* Revisions down the left; a chart of where each revision's text comes from;
+   under it the file, every passage underlined in the colour of its age. Age
+   is one blue ramp, the oldest text furthest from the surface. */
+:root {
+  --desk: #eceef2; --paper: #ffffff; --ink: #171a21; --ink-2: #4b5263; --ink-3: #7b8497;
+  --rule: #dde1e8; --wash: #f3f4f7; --accent: #1d4ed8;
+  --age-0: #0d366b; --age-1: #184f95; --age-2: #256abf; --age-3: #3f8ce6; --age-4: #62a0ea; --age-5: #86b6ef;
+  --new-wash: #fdebc8; --new-ink: #8a4b00; --gone: #b3261e; --gone-wash: #fdeeec;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --bar-h: 52px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --desk: #0d0f13; --paper: #15181e; --ink: #e8eaef; --ink-2: #aab1c0; --ink-3: #7b8394;
+    --rule: #2a2f3a; --wash: #1c2028; --accent: #8eafff;
+    --age-0: #cde2fb; --age-1: #9ec5f4; --age-2: #6da7ec; --age-3: #3987e5; --age-4: #256abf; --age-5: #184f95;
+    --new-wash: #4a3410; --new-ink: #f2c078; --gone: #ff9a91; --gone-wash: #2c1516;
+    color-scheme: dark;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--desk); color: var(--ink); font: 14px/1.45 var(--sans); }
+button, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.bar {
+  position: sticky; top: 0; z-index: 5; height: var(--bar-h);
+  display: flex; align-items: center; gap: 16px; padding: 0 16px;
+  background: color-mix(in srgb, var(--paper) 88%, transparent); backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--rule);
+}
+.brand { font-weight: 650; letter-spacing: -0.01em; white-space: nowrap; }
+.brand u { color: var(--accent); text-decoration-thickness: 2px; text-underline-offset: 3px; }
+.brand span { color: var(--ink-3); font-weight: 400; }
+.bar-title { flex: 1; min-width: 0; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 12.5px; }
+.check { display: flex; align-items: center; gap: 6px; color: var(--ink-2); white-space: nowrap; cursor: pointer; }
+.check input { accent-color: var(--ink); margin: 0; }
+.stepper { display: flex; align-items: center; gap: 2px; }
+.stepper button, .menu, .play {
+  height: 28px; min-width: 28px; border-radius: 6px; border: 1px solid var(--rule); background: var(--paper);
+  display: grid; place-items: center; padding: 0;
+}
+.play { padding: 0 12px 0 10px; display: flex; gap: 6px; align-items: center; }
+.stepper button:hover, .menu:hover, .play:hover { background: var(--wash); }
+.stepper output { min-width: 10.5em; text-align: center; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.menu { display: none; }
+
+.shell { display: grid; grid-template-columns: 320px minmax(0, 1fr); align-items: start; }
+.log {
+  position: sticky; top: var(--bar-h); height: calc(100vh - var(--bar-h));
+  display: flex; flex-direction: column; border-right: 1px solid var(--rule); background: var(--paper);
+}
+.log p { margin: 0; padding: 14px 14px 10px; color: var(--ink-3); font-size: 12px; border-bottom: 1px solid var(--rule); }
+#revisions { list-style: none; margin: 0; padding: 8px; overflow-y: auto; flex: 1; }
+#revisions button {
+  width: 100%; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; text-align: left;
+  padding: 6px 8px; border: 0; border-radius: 6px; background: none; color: var(--ink-2); font-size: 12.5px;
+}
+#revisions button:hover { background: var(--wash); }
+#revisions .on button { background: var(--wash); color: var(--ink); box-shadow: inset 2px 0 0 var(--ink); }
+#revisions .subject { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
+#revisions time { color: var(--ink-3); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.tally { display: flex; gap: 6px; font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; justify-self: end; }
+.plus { color: var(--new-ink); } .minus { color: var(--gone); }
+
+main { padding: 28px 28px 120px; min-width: 0; }
+.summary, .card { max-width: 1040px; margin-left: auto; margin-right: auto; }
+.summary { padding: 8px 4px 26px; }
+.eyebrow { margin: 0 0 10px; color: var(--ink-3); font-size: 12px; letter-spacing: 0.06em; text-transform: uppercase; }
+.summary h1 { margin: 0 0 6px; font: 650 1.5rem/1.25 var(--mono); letter-spacing: -0.02em; overflow-wrap: anywhere; }
+.lede { margin: 0 0 20px; color: var(--ink-2); }
+.ledger { display: grid; grid-template-columns: repeat(4, 1fr); margin: 0; border-top: 1px solid var(--rule); }
+.ledger div { padding: 14px 16px 0 0; display: grid; grid-template-rows: subgrid; grid-row: span 3; }
+.ledger dt { color: var(--ink-3); font-size: 12px; align-self: end; }
+.ledger dd { margin: 2px 0; font-size: 1.4rem; font-weight: 650; letter-spacing: -0.01em; }
+.ledger small { color: var(--ink-2); font-size: 12px; }
+
+.card { background: var(--paper); border: 1px solid var(--rule); border-radius: 8px; margin-top: 18px; }
+.card-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 16px; padding: 14px 18px 0; }
+.card-head h2 { margin: 0; font-size: 14px; font-weight: 650; }
+.card-head p { margin: 0; color: var(--ink-3); font-size: 12.5px; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 18px; padding: 10px 18px 0; margin: 0; list-style: none; color: var(--ink-2); font-size: 12.5px; }
+.legend li { display: flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
+.legend i { width: 12px; height: 12px; border-radius: 3px; }
+.legend b { color: var(--ink); font-weight: 600; }
+.chart { position: relative; padding: 8px 12px 10px; touch-action: none; cursor: ew-resize; }
+.chart svg { display: block; width: 100%; height: 240px; }
+.chart text { fill: var(--ink-3); font: 11px var(--sans); font-variant-numeric: tabular-nums; }
+.grid { stroke: var(--rule); stroke-width: 1; }
+.band { stroke: var(--paper); stroke-width: 1.5; stroke-linejoin: round; }
+.rug { stroke: var(--ink-3); stroke-width: 1; }
+.playhead { stroke: var(--ink); stroke-width: 1.5; }
+.playhead-knob { fill: var(--ink); }
+.hair { stroke: var(--ink-3); stroke-width: 1; }
+.tip {
+  position: absolute; z-index: 3; pointer-events: none; max-width: 320px; padding: 8px 10px; border-radius: 8px;
+  background: var(--paper); border: 1px solid var(--rule); box-shadow: 0 6px 24px rgb(0 0 0 / 0.16); font-size: 12px;
+}
+.tip b { display: block; font-weight: 600; margin-bottom: 2px; }
+.tip span { color: var(--ink-3); }
+.tip ul { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 2px; font-variant-numeric: tabular-nums; }
+.tip li { display: grid; grid-template-columns: 12px 1fr auto; gap: 8px; align-items: center; }
+.tip i { width: 10px; height: 10px; border-radius: 2px; }
+
+.now { padding: 12px 18px; border-bottom: 1px solid var(--rule); display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 16px; position: sticky; top: var(--bar-h); background: var(--paper); border-radius: 8px 8px 0 0; z-index: 2; }
+.now h2 { margin: 0; font-size: 14px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.now p { margin: 0; color: var(--ink-3); font-size: 12.5px; grid-column: 1; }
+.now .tally { grid-row: 1 / 3; grid-column: 2; align-self: center; font-size: 12.5px; }
+#text {
+  margin: 0; padding: 18px 22px 26px; font: 12.5px/2 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4;
+}
+#text span { border-bottom: 3px solid var(--age); cursor: pointer; }
+.a0 { --age: var(--age-0); } .a1 { --age: var(--age-1); } .a2 { --age: var(--age-2); }
+.a3 { --age: var(--age-3); } .a4 { --age: var(--age-4); } .a5 { --age: var(--age-5); }
+#text .new { background: var(--new-wash); }
+#text del { color: var(--gone); background: var(--gone-wash); text-decoration-thickness: 1px; }
+.key { display: inline-block; padding: 0 4px; border-radius: 3px; }
+.key.new { background: var(--new-wash); } .key.gone { color: var(--gone); background: var(--gone-wash); text-decoration: line-through; }
+
+@media (max-width: 1080px) {
+  .shell { grid-template-columns: minmax(0, 1fr); }
+  .log { position: fixed; z-index: 4; left: 0; width: min(320px, 86vw); transform: translateX(-100%); transition: transform 0.18s ease; box-shadow: 0 0 40px rgb(0 0 0 / 0.25); }
+  .log.open { transform: none; }
+  .menu { display: grid; }
+  .bar-title { display: none; }
+  .brand { flex: 1; }
+  .bar { gap: 10px; }
+}
+@media (max-width: 720px) {
+  :root { --bar-h: 92px; }
+  .bar { height: auto; min-height: var(--bar-h); flex-wrap: wrap; padding: 8px 12px; }
+  .stepper output { min-width: 0; }
+  main { padding: 16px 10px 80px; }
+  .summary h1 { font-size: 1.15rem; }
+  .ledger { grid-template-columns: repeat(2, 1fr); }
+  .chart svg { height: 190px; }
+  #text { padding: 14px 12px 20px; font-size: 12px; }
+}
+@media (prefers-reduced-motion: reduce) { .log { transition: none; } }
+</style>
+</head>
+<body>
+<header class="bar">
+  <button class="menu" id="menu" aria-label="Revisions" aria-controls="log">&#9776;</button>
+  <div class="brand">ink<u>diff</u> <span>/ strata</span></div>
+  <div class="bar-title" id="bar-title"></div>
+  <label class="check" title="Also show, struck through, the text each revision removed (d)"><input type="checkbox" id="removed"> Show removed text</label>
+  <button class="play" id="play" title="Play the history from here (space)"><span id="play-icon">&#9654;</span> <span id="play-label">Play</span></button>
+  <div class="stepper">
+    <button id="prev" aria-label="Previous revision" title="Previous revision (left arrow)">&#8592;</button>
+    <output id="position"></output>
+    <button id="next" aria-label="Next revision" title="Next revision (right arrow)">&#8594;</button>
+  </div>
+</header>
+<div class="shell">
+  <nav class="log" id="log" aria-label="Revisions">
+    <p id="log-count"></p>
+    <ol id="revisions"></ol>
+  </nav>
+  <main>
+    <section class="summary" id="summary"></section>
+    <section class="card">
+      <div class="card-head"><h2>Where the text of each revision comes from</h2><p>Characters in the file over time, by when they were written. Drag to move through the history.</p></div>
+      <ul class="legend" id="legend"></ul>
+      <div class="chart" id="chart"><svg role="img" aria-label="Characters in the file over time, by when they were written"></svg><div class="tip" id="tip" hidden></div></div>
+    </section>
+    <section class="card">
+      <header class="now" id="now"></header>
+      <pre id="text"></pre>
+    </section>
+  </main>
+</div>
+<div class="tip" id="word-tip" hidden style="position: fixed"></div>
+<script id="data" type="application/json">/*DATA*/</script>
+<script>
+const data = JSON.parse(document.getElementById('data').textContent);
+const $ = (id) => document.getElementById(id);
+const number = (n) => Math.round(n).toLocaleString('en-US');
+const escape = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const plural = (n, word) => `${number(n)} ${word}${n === 1 ? '' : 's'}`;
+
+const revisions = data.revisions.map(([hash, time, subject]) => ({ hash, time, subject, added: 0, removed: 0 }));
+const pieces = data.pieces.map(([born, died, text]) => ({ born, died, text }));
+const last = revisions.length - 1;
+const first = revisions[0].time;
+const span = Math.max(revisions[last].time - first, 1);
+
+// Dates are shown as finely as the history is long.
+const unit = span > 3 * 365 * 86400 ? 'year' : span > 3 * 86400 ? 'day' : 'minute';
+const date = (time, options) => new Date(time * 1000).toLocaleString('en-GB', { timeZone: 'UTC', ...options });
+const day = (time) => date(time, { day: 'numeric', month: 'short', year: 'numeric' });
+const clock = (time) => date(time, { hour: '2-digit', minute: '2-digit' });
+const moment = (time) => (unit === 'minute' ? `${day(time)}, ${clock(time)}` : day(time));
+const year = (time) => new Date(time * 1000).getUTCFullYear();
+// A day is named with its year when the history has more than one.
+const short = (time) => (year(first) === year(revisions[last].time) ? date(time, { day: 'numeric', month: 'short' }) : day(time));
+function range(from, to) {
+  if (unit === 'day') return short(from) === short(to) ? short(from) : `${short(from)}–${short(to)}`;
+  return clock(from) === clock(to) ? `${short(from)}, ${clock(from)}` : `${short(from)}, ${clock(from)}–${clock(to)}`;
+}
+
+// Ages: the history is cut into at most six equal stretches, of whole years
+// when it is long enough, and a revision belongs to the stretch it was made
+// in. Stretches with no revision are left out.
+const STEPS = 6;
+const yearsEach = Math.ceil((year(revisions[last].time) - year(first) + 1) / STEPS);
+const slice = (revision) => (unit === 'year'
+  ? Math.floor((year(revision.time) - year(first)) / yearsEach)
+  : Math.min(STEPS - 1, Math.floor(((revision.time - first) / span) * STEPS)));
+const ages = [];
+revisions.forEach((revision, r) => {
+  if (!ages.length || ages.at(-1).slice !== slice(revision)) ages.push({ slice: slice(revision), from: r });
+  ages.at(-1).to = r;
+  revision.age = ages.length - 1;
+});
+ages.forEach((age, k) => {
+  age.step = ages.length === 1 ? 2 : Math.round((k * (STEPS - 1)) / (ages.length - 1));
+  const starts = year(first) + age.slice * yearsEach;
+  const ends = Math.min(starts + yearsEach - 1, year(revisions[last].time));
+  age.label = unit !== 'year' ? range(revisions[age.from].time, revisions[age.to].time) : starts === ends ? `${starts}` : `${starts}–${ends}`;
+});
+
+// How many chars of each age every revision holds: a piece counts from the
+// revision that wrote it to the one that removed it.
+const sizes = ages.map(() => new Float64Array(revisions.length + 1));
+// Characters as a reader counts them: a pair of surrogates is one.
+const charCount = (text) => text.length - (text.match(/[\uD800-\uDBFF]/g) || []).length;
+let written = 0;
+for (const piece of pieces) {
+  const length = charCount(piece.text);
+  const row = sizes[revisions[piece.born].age];
+  row[piece.born] += length;
+  revisions[piece.born].added += length;
+  written += length;
+  if (piece.died >= 0) { row[piece.died] -= length; revisions[piece.died].removed += length; }
+}
+for (const row of sizes) for (let r = 1; r < revisions.length; r++) row[r] += row[r - 1];
+const total = (r) => sizes.reduce((sum, row) => sum + row[r], 0);
+const share = (part, whole) => (whole ? `${Math.round((100 * part) / whole)}%` : '0%');
+
+const state = { at: last, removed: false, timer: null };
+
+// The log, which is also the table of what the chart draws.
+const tally = (revision) => (revision.added ? `<span class="plus">+${number(revision.added)}</span>` : '') + (revision.removed ? `<span class="minus">&minus;${number(revision.removed)}</span>` : '');
+$('revisions').innerHTML = revisions.map((revision, r) => `<li><button type="button" data-r="${r}" title="${escape(revision.subject)}">
+  <span class="subject">${escape(revision.subject)}</span><span class="tally">${tally(revision)}</span>
+  <time>${moment(revision.time)} &middot; ${revision.hash}</time></button></li>`).join('');
+$('log-count').textContent = `${plural(revisions.length, 'revision')}, oldest first`;
+const logItems = [...$('revisions').children];
+
+const milliseconds = data.micros / 1000;
+const time = milliseconds < 10 ? `${milliseconds.toFixed(2)} ms` : `${Math.round(milliseconds)} ms`;
+const megabytes = data.bytes / 1e6;
+document.title = `Strata: ${data.file}`;
+$('bar-title').textContent = data.file;
+$('summary').innerHTML = `
+  <p class="eyebrow">The history of one file</p>
+  <h1>${escape(data.file)}</h1>
+  <p class="lede">${plural(revisions.length, 'revision')}, from ${moment(first)} to ${moment(revisions[last].time)}. Every passage is underlined in the colour of the time it was written.</p>
+  <dl class="ledger">
+    <div><dt>Compared in</dt><dd>${time}</dd><small>each revision with the one before, ${megabytes < 1 ? `${Math.round(megabytes * 1000)} KB` : `${megabytes.toFixed(1)} MB`} in all</small></div>
+    <div><dt>Still there from ${escape(ages[0].label)}</dt><dd>${share(sizes[0][last], total(last))}</dd><small>of the file as it is now</small></div>
+    <div><dt>Written in all</dt><dd>${number(written)}</dd><small>characters, over all revisions</small></div>
+    <div><dt>Still there</dt><dd>${share(total(last), written)}</dd><small>${number(total(last))} characters in the file now</small></div>
+  </dl>`;
+
+// The chart: one band per age, the oldest at the bottom, stepping at each
+// revision because the file does not change between two of them.
+const svg = document.querySelector('#chart svg');
+const box = { left: 46, right: 14, top: 12, bottom: 24 };
+let scale = null;
+function drawChart() {
+  const width = svg.clientWidth;
+  const height = svg.clientHeight;
+  svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+  const inner = { width: width - box.left - box.right, height: height - box.top - box.bottom };
+  const until = first + span * 1.04;
+  const x = (t) => box.left + ((t - first) / (until - first)) * inner.width;
+  const peak = Math.max(...revisions.map((_, r) => total(r)), 1);
+  const y = (chars) => box.top + inner.height * (1 - chars / peak);
+  scale = { x, width, height, inner };
+
+  let html = '';
+  const stride = [1, 2, 5, 10].map((m) => m * 10 ** Math.floor(Math.log10(peak / 3))).find((s) => s >= 1 && peak / s <= 4.5) || peak;
+  for (let chars = 0; chars <= peak; chars += stride) {
+    html += `<line class="grid" x1="${box.left}" x2="${width - box.right}" y1="${y(chars)}" y2="${y(chars)}"/>`;
+    html += `<text x="${box.left - 8}" y="${y(chars) + 4}" text-anchor="end">${chars >= 1000 ? `${chars / 1000}k` : chars}</text>`;
+  }
+  const below = new Float64Array(revisions.length);
+  ages.forEach((age, k) => {
+    let up = '';
+    let down = '';
+    revisions.forEach((revision, r) => {
+      const [from, to] = [x(revision.time), r < last ? x(revisions[r + 1].time) : x(until)];
+      up += `${r ? 'L' : 'M'}${from.toFixed(1)},${y(below[r] + sizes[k][r]).toFixed(1)} L${to.toFixed(1)},${y(below[r] + sizes[k][r]).toFixed(1)} `;
+      down = `L${to.toFixed(1)},${y(below[r]).toFixed(1)} L${from.toFixed(1)},${y(below[r]).toFixed(1)} ` + down;
+      below[r] += sizes[k][r];
+    });
+    html += `<path class="band" fill="var(--age-${age.step})" d="${up}${down}Z"/>`;
+  });
+  for (const tick of timeTicks(until)) {
+    html += `<text x="${x(tick.time)}" y="${height - 4}" text-anchor="middle">${tick.label}</text>`;
+  }
+  for (const revision of revisions) {
+    html += `<line class="rug" x1="${x(revision.time)}" x2="${x(revision.time)}" y1="${y(0) + 1}" y2="${y(0) + 5}"/>`;
+  }
+  html += `<line class="hair" id="hair" y1="${box.top}" y2="${y(0)}" visibility="hidden"/>`;
+  html += `<g id="playhead"><line class="playhead" y1="${box.top - 4}" y2="${y(0) + 5}"/><circle class="playhead-knob" cy="${box.top - 4}" r="4"/></g>`;
+  svg.innerHTML = html;
+  movePlayhead();
+}
+function timeTicks(until) {
+  const ticks = [];
+  if (unit === 'year') {
+    const [from, to] = [year(first) + 1, year(until)];
+    const every = Math.max(1, Math.ceil((to - from + 1) / 8));
+    for (let y = from; y <= to; y += every) ticks.push({ time: Date.UTC(y, 0, 1) / 1000, label: y });
+    return ticks;
+  }
+  for (let n = 0; n <= 4; n++) {
+    const time = first + (span * n) / 4;
+    const label = unit === 'day' ? short(time) : `${short(time)} ${clock(time)}`;
+    if (label !== ticks.at(-1)?.label) ticks.push({ time, label });
+  }
+  return ticks;
+}
+function movePlayhead() {
+  const x = scale.x(revisions[state.at].time);
+  $('playhead').setAttribute('transform', `translate(${x} 0)`);
+}
+// The revision the file was at on the date under the pointer.
+function revisionAt(clientX) {
+  const bounds = svg.getBoundingClientRect();
+  const px = clientX - bounds.left;
+  let r = 0;
+  while (r < last && scale.x(revisions[r + 1].time) <= px) r++;
+  return r;
+}
+
+function drawLegend() {
+  const whole = total(state.at);
+  $('legend').innerHTML = ages.map((age, k) => `<li><i style="background: var(--age-${age.step})"></i>${escape(age.label)} <b>${share(sizes[k][state.at], whole)}</b></li>`).join('');
+}
+
+function drawText() {
+  const at = state.at;
+  let html = '';
+  for (const piece of pieces) {
+    if (piece.born > at) continue;
+    const text = escape(piece.text);
+    if (piece.died < 0 || piece.died > at) {
+      html += `<span class="a${ages[revisions[piece.born].age].step}${piece.born === at ? ' new' : ''}" data-r="${piece.born}">${text}</span>`;
+    } else if (state.removed && piece.died === at) {
+      html += `<del data-r="${piece.born}">${text}</del>`;
+    }
+  }
+  $('text').innerHTML = html;
+  const revision = revisions[at];
+  const keys = at === 0 ? '' : ` &middot; <span class="key new">written in this revision</span>${state.removed ? ' <span class="key gone">removed by it</span>' : ''}`;
+  $('now').innerHTML = `<h2>${escape(revision.subject)}</h2><span class="tally">${tally(revision)}</span>
+    <p>${moment(revision.time)} &middot; ${revision.hash} &middot; ${number(total(at))} characters${keys}</p>`;
+}
+
+function show(at) {
+  at = Math.max(0, Math.min(last, at));
+  logItems[state.at].classList.remove('on');
+  state.at = at;
+  logItems[at].classList.add('on');
+  logItems[at].scrollIntoView({ block: 'nearest' });
+  $('position').textContent = `Revision ${number(at + 1)} of ${number(revisions.length)}`;
+  movePlayhead();
+  drawLegend();
+  drawText();
+}
+
+function play(on) {
+  clearInterval(state.timer);
+  state.timer = null;
+  if (on) {
+    if (state.at === last) show(0);
+    const pace = Math.max(60, Math.min(400, 12000 / revisions.length));
+    state.timer = setInterval(() => { if (state.at === last) play(false); else show(state.at + 1); }, pace);
+  }
+  $('play-icon').innerHTML = on ? '&#10073;&#10073;' : '&#9654;';
+  $('play-label').textContent = on ? 'Pause' : 'Play';
+}
+$('play').addEventListener('click', () => play(!state.timer));
+$('next').addEventListener('click', () => { play(false); show(state.at + 1); });
+$('prev').addEventListener('click', () => { play(false); show(state.at - 1); });
+$('removed').addEventListener('change', (event) => { state.removed = event.target.checked; drawText(); });
+$('revisions').addEventListener('click', (event) => {
+  const button = event.target.closest('button');
+  if (button) { play(false); show(Number(button.dataset.r)); $('log').classList.remove('open'); }
+});
+$('menu').addEventListener('click', () => $('log').classList.toggle('open'));
+
+// The chart answers the pointer: a hairline and a readout on hover, and the
+// history moves when it is pressed or dragged.
+const chart = $('chart');
+const tip = $('tip');
+function place(element, clientX, clientY, within) {
+  const bounds = within.getBoundingClientRect();
+  element.hidden = false;
+  const left = Math.min(clientX - bounds.left + 14, bounds.width - element.offsetWidth - 4);
+  element.style.left = `${Math.max(4, left)}px`;
+  element.style.top = `${clientY - bounds.top + 16}px`;
+}
+chart.addEventListener('pointermove', (event) => {
+  const r = revisionAt(event.clientX);
+  const x = scale.x(revisions[r].time);
+  const hair = $('hair');
+  hair.setAttribute('x1', x); hair.setAttribute('x2', x); hair.setAttribute('visibility', 'visible');
+  const rows = ages.map((age, k) => ({ age, chars: sizes[k][r] })).filter((row) => row.chars > 0).reverse();
+  tip.innerHTML = `<b>${escape(revisions[r].subject)}</b><span>${moment(revisions[r].time)} &middot; ${number(total(r))} characters</span>
+    <ul>${rows.map(({ age, chars }) => `<li><i style="background: var(--age-${age.step})"></i><span>${escape(age.label)}</span>${number(chars)}</li>`).join('')}</ul>`;
+  place(tip, event.clientX, event.clientY, chart);
+  if (dragging) { play(false); show(r); }
+});
+// Only a press that began on the chart moves the history.
+let dragging = false;
+chart.addEventListener('pointerdown', (event) => { dragging = true; chart.setPointerCapture(event.pointerId); play(false); show(revisionAt(event.clientX)); });
+for (const end of ['pointerup', 'pointercancel']) chart.addEventListener(end, () => { dragging = false; });
+chart.addEventListener('pointerleave', () => { tip.hidden = true; $('hair')?.setAttribute('visibility', 'hidden'); });
+
+// A passage says when it was written, and a click goes to that revision.
+const wordTip = $('word-tip');
+$('text').addEventListener('pointermove', (event) => {
+  const r = event.target.dataset?.r;
+  if (r === undefined) { wordTip.hidden = true; return; }
+  const revision = revisions[r];
+  wordTip.innerHTML = `<b>${escape(revision.subject)}</b><span>Written ${moment(revision.time)} &middot; ${revision.hash}</span>`;
+  wordTip.hidden = false;
+  wordTip.style.left = `${Math.min(event.clientX + 14, window.innerWidth - wordTip.offsetWidth - 8)}px`;
+  wordTip.style.top = `${event.clientY + 18}px`;
+});
+$('text').addEventListener('pointerleave', () => { wordTip.hidden = true; });
+$('text').addEventListener('click', (event) => {
+  const r = event.target.dataset?.r;
+  // Selecting text ends in a click too, and is not a request to move.
+  if (r !== undefined && window.getSelection().isCollapsed) { play(false); show(Number(r)); }
+});
+
+document.addEventListener('keydown', (event) => {
+  if (event.metaKey || event.ctrlKey || event.altKey) return;
+  if (event.key === 'ArrowRight' || event.key === 'j') { play(false); show(state.at + 1); }
+  else if (event.key === 'ArrowLeft' || event.key === 'k') { play(false); show(state.at - 1); }
+  else if (event.key === 'd') $('removed').click();
+  else if (event.key === ' ' && event.target === document.body) { event.preventDefault(); play(!state.timer); }
+});
+let resizing;
+window.addEventListener('resize', () => { clearTimeout(resizing); resizing = setTimeout(drawChart, 120); });
+drawChart();
+show(last);
+</script>
+</body>
+</html>
