@@ -1,0 +1,499 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Redline</title>
+<style>
+/* A sheet of paper on a desk: outline to the left, a map of the whole
+   document to the right. Insertions are blue and underlined, deletions red
+   and struck, as in a lawyer's blackline, so colour is never the only cue. */
+:root {
+  --desk: #eceef2; --paper: #ffffff; --ink: #171a21; --ink-2: #4b5263; --ink-3: #7b8497;
+  --rule: #dde1e8; --wash: #f3f4f7;
+  --ins: #1d4ed8; --ins-wash: #e8eefd; --del: #c1272d; --del-wash: #fcebeb;
+  --serif: Charter, "Bitstream Charter", "Iowan Old Style", "Sitka Text", Cambria, Georgia, serif;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --bar-h: 52px; --step: 1.6rem;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --desk: #0d0f13; --paper: #15181e; --ink: #e8eaef; --ink-2: #aab1c0; --ink-3: #7b8394;
+    --rule: #2a2f3a; --wash: #1c2028;
+    --ins: #8eafff; --ins-wash: #19274b; --del: #ff9191; --del-wash: #45191c;
+    color-scheme: dark;
+  }
+}
+* { box-sizing: border-box; }
+html { scroll-padding-top: calc(var(--bar-h) + 20px); }
+body { margin: 0; background: var(--desk); color: var(--ink); font: 14px/1.45 var(--sans); }
+button, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--ins); outline-offset: 2px; }
+
+.bar {
+  position: sticky; top: 0; z-index: 5; height: var(--bar-h);
+  display: flex; align-items: center; gap: 16px; padding: 0 16px;
+  background: color-mix(in srgb, var(--paper) 88%, transparent); backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--rule);
+}
+.brand { font-weight: 650; letter-spacing: -0.01em; white-space: nowrap; }
+.brand u { color: var(--ins); text-decoration-thickness: 2px; text-underline-offset: 3px; }
+.brand span { color: var(--ink-3); font-weight: 400; }
+.bar-title { flex: 1; min-width: 0; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.seg { display: flex; padding: 2px; border-radius: 8px; background: var(--wash); border: 1px solid var(--rule); }
+.seg button { border: 0; background: none; padding: 4px 12px; border-radius: 6px; color: var(--ink-2); }
+.seg button[aria-pressed="true"] { background: var(--paper); color: var(--ink); box-shadow: 0 1px 2px rgb(0 0 0 / 0.12); }
+.check { display: flex; align-items: center; gap: 6px; color: var(--ink-2); white-space: nowrap; cursor: pointer; }
+.check input { accent-color: var(--ink); margin: 0; }
+.stepper { display: flex; align-items: center; gap: 2px; }
+.stepper button, .menu {
+  width: 28px; height: 28px; border-radius: 6px; border: 1px solid var(--rule); background: var(--paper);
+  display: grid; place-items: center; padding: 0;
+}
+.stepper button:hover, .menu:hover { background: var(--wash); }
+.stepper output { min-width: 9.5em; text-align: center; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.menu { display: none; }
+
+.shell { display: grid; grid-template-columns: 300px minmax(0, 1fr) 52px; align-items: start; }
+.outline, .map { position: sticky; top: var(--bar-h); height: calc(100vh - var(--bar-h)); }
+
+.outline { display: flex; flex-direction: column; border-right: 1px solid var(--rule); background: var(--paper); }
+.outline-head { padding: 14px 14px 10px; display: grid; gap: 8px; border-bottom: 1px solid var(--rule); }
+.outline-head p { margin: 0; color: var(--ink-3); font-size: 12px; }
+.outline-head input {
+  width: 100%; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--rule); background: var(--wash);
+}
+#toc { list-style: none; margin: 0; padding: 8px; overflow-y: auto; flex: 1; }
+#toc a {
+  display: flex; align-items: baseline; gap: 8px; padding: 3px 8px 3px calc(8px + var(--level) * 12px);
+  border-radius: 6px; color: var(--ink-2); text-decoration: none; font-size: 12.5px;
+}
+#toc a:hover { background: var(--wash); }
+#toc .on a { background: var(--wash); color: var(--ink); box-shadow: inset 2px 0 0 var(--ink); }
+#toc .l1 a { --level: 0; margin-top: 10px; color: var(--ink); font-weight: 600; }
+#toc .l2 a { --level: 1; color: var(--ink); }
+#toc .l3 a { --level: 2; }
+#toc .l4 a { --level: 2; }
+#toc .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#toc .new .name { color: var(--ins); text-decoration: underline; text-underline-offset: 2px; }
+#toc .gone .name { color: var(--del); text-decoration: line-through; }
+#toc .tally { display: flex; gap: 6px; font-size: 11px; font-variant-numeric: tabular-nums; }
+.plus { color: var(--ins); } .minus { color: var(--del); }
+
+main { padding: 28px 28px 120px; min-width: 0; }
+.summary, .paper { max-width: 47rem; margin: 0 auto; }
+.summary { padding: 8px 4px 28px; }
+.eyebrow { margin: 0 0 10px; color: var(--ink-3); font-size: 12px; letter-spacing: 0.06em; text-transform: uppercase; }
+.summary h1 { margin: 0 0 18px; font: 600 1.75rem/1.2 var(--serif); letter-spacing: -0.01em; text-wrap: balance; }
+.versions { display: grid; grid-template-columns: 1fr auto 1fr; gap: 12px; align-items: center; margin-bottom: 22px; }
+.version { padding: 10px 14px; border-radius: 8px; border: 1px solid var(--rule); background: var(--paper); }
+.version b { display: block; font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink-3); font-weight: 600; }
+.version small { color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.arrow { color: var(--ink-3); }
+.ledger { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0; margin: 0; border-top: 1px solid var(--rule); }
+.ledger div { padding: 14px 16px 0 0; }
+.ledger dt { color: var(--ink-3); font-size: 12px; }
+.ledger dd { margin: 2px 0; font: 600 1.45rem/1.2 var(--serif); font-variant-numeric: tabular-nums; }
+.ledger small { color: var(--ink-2); font-size: 12px; }
+.ledger .ins { color: var(--ins); } .ledger .del { color: var(--del); }
+.legend { margin: 22px 0 0; color: var(--ink-2); font-size: 13px; }
+.legend ins, .legend del { padding: 0 2px; }
+
+.paper {
+  background: var(--paper); border: 1px solid var(--rule); border-radius: 3px;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.04), 0 12px 32px -12px rgb(0 0 0 / 0.14);
+  padding: 56px 68px 72px; font: 16.5px/1.62 var(--serif);
+}
+.h { margin: 0; font-family: var(--serif); text-wrap: balance; position: relative; }
+.h1 { margin: 3.2rem 0 0.4rem; text-align: center; font-size: 1.02rem; letter-spacing: 0.09em; text-transform: uppercase; }
+.h2, .h3 { margin: 2rem 0 0.2rem; text-align: center; font-size: 0.98rem; font-weight: 600; font-variant-caps: small-caps; letter-spacing: 0.04em; }
+.h4 { margin: 2rem 0 0.7rem; font-size: 0.83rem; letter-spacing: 0.06em; text-transform: uppercase; }
+.sec:first-child .h { margin-top: 0; }
+.p { margin: 0 0 0.55em; padding-left: calc(var(--d, 0) * var(--step)); position: relative; overflow-wrap: break-word; }
+.d1 { --d: 1; } .d2 { --d: 2; } .d3 { --d: 3; } .d4 { --d: 4; } .d5 { --d: 5; } .d6 { --d: 6; } .d7 { --d: 7; }
+.hd { font-variant-caps: small-caps; letter-spacing: 0.02em; }
+
+/* The revision bar a printed redline carries in its margin. */
+.k1::before, .k2::before, .k3::before {
+  content: ""; position: absolute; left: -26px; top: 0.3em; bottom: 0.3em; width: 3px; border-radius: 2px; background: var(--ink-3);
+}
+.k1::before { background: var(--ins); } .k2::before { background: var(--del); }
+ins { color: var(--ins); background: var(--ins-wash); text-decoration: underline; text-decoration-thickness: 1.5px; text-underline-offset: 3px; border-radius: 2px; }
+del { color: var(--del); background: var(--del-wash); text-decoration: line-through; text-decoration-thickness: 1.5px; border-radius: 2px; }
+.k1 ins { background: none; text-decoration: none; }
+.k2 del { background: none; }
+.flash { animation: flash 1.4s ease-out; }
+@keyframes flash { from { background: color-mix(in srgb, var(--ink) 12%, transparent); } to { background: transparent; } }
+
+.view-before ins, .view-before .k1, .view-after del, .view-after .k2 { display: none; }
+.view-before del, .view-after ins { color: inherit; background: none; text-decoration: none; }
+
+.gap > button { display: none; }
+.only .sec.clean, .only .gap:not(.open) > .p { display: none; }
+.only .gap:not(.open) > button {
+  display: block; width: 100%; margin: 0.2em 0 0.75em; padding: 2px 0; border: 0; background: none;
+  font: 12px var(--sans); color: var(--ink-3); text-align: left; padding-left: calc(var(--d, 0) * var(--step));
+}
+.only .gap:not(.open) > button::before { content: "\22EF\00a0\00a0"; }
+.only .gap:not(.open) > button:hover { color: var(--ink); }
+
+.map { border-left: 1px solid var(--rule); background: var(--paper); cursor: pointer; }
+.map canvas { display: block; width: 100%; height: 100%; }
+.map .window {
+  position: absolute; left: 3px; right: 3px; min-height: 8px; border-radius: 4px; pointer-events: none;
+  background: color-mix(in srgb, var(--ink) 10%, transparent); border: 1px solid color-mix(in srgb, var(--ink) 35%, transparent);
+}
+
+@media (max-width: 1080px) {
+  .shell { grid-template-columns: minmax(0, 1fr) 36px; }
+  .outline { position: fixed; z-index: 4; left: 0; width: min(320px, 86vw); transform: translateX(-100%); transition: transform 0.18s ease; box-shadow: 0 0 40px rgb(0 0 0 / 0.25); }
+  .outline.open { transform: none; }
+  .menu { display: grid; }
+  .bar-title { display: none; }
+  .bar { gap: 10px; }
+  .brand { flex: 1; }
+}
+@media (max-width: 720px) {
+  .bar { height: auto; min-height: var(--bar-h); flex-wrap: wrap; padding: 8px 12px; --bar-h: 92px; }
+  :root { --bar-h: 92px; --step: 0.8rem; }
+  .stepper output { min-width: 0; }
+  main { padding: 16px 12px 80px; }
+  .paper { padding: 28px 22px 40px 30px; font-size: 16px; }
+  .k1::before, .k2::before, .k3::before { left: -16px; }
+  .versions { grid-template-columns: 1fr; } .arrow { display: none; }
+  .ledger { grid-template-columns: repeat(2, 1fr); }
+  .summary h1 { font-size: 1.4rem; }
+}
+@media (prefers-reduced-motion: reduce) { .flash { animation: none; } .outline { transition: none; } }
+</style>
+</head>
+<body>
+<header class="bar">
+  <button class="menu" id="menu" aria-label="Outline" aria-controls="outline">&#9776;</button>
+  <div class="brand">ink<u>diff</u> <span>/ redline</span></div>
+  <div class="bar-title" id="bar-title"></div>
+  <div class="seg" role="group" aria-label="Version shown">
+    <button data-view="redline" aria-pressed="true" title="Both versions, with every change marked (1)">Redline</button>
+    <button data-view="before" aria-pressed="false" title="The earlier version as it read (2)">Before</button>
+    <button data-view="after" aria-pressed="false" title="The later version as it reads (3)">After</button>
+  </div>
+  <label class="check" title="Hide what did not change (c)"><input type="checkbox" id="only"> Changes only</label>
+  <div class="stepper">
+    <button id="prev" aria-label="Previous change" title="Previous change (k)">&#8593;</button>
+    <output id="position"></output>
+    <button id="next" aria-label="Next change" title="Next change (j)">&#8595;</button>
+  </div>
+</header>
+<div class="shell">
+  <nav class="outline" id="outline" aria-label="Outline">
+    <div class="outline-head">
+      <p id="outline-count"></p>
+      <input type="search" id="find" placeholder="Find a section" aria-label="Find a section">
+    </div>
+    <ol id="toc"></ol>
+  </nav>
+  <main>
+    <section class="summary" id="summary"></section>
+    <article class="paper" id="doc"></article>
+  </main>
+  <aside class="map" id="map" aria-hidden="true"><canvas></canvas><div class="window"></div></aside>
+</div>
+<script id="data" type="application/json">/*DATA*/</script>
+<script>
+const data = JSON.parse(document.getElementById('data').textContent);
+const paragraphs = data.paragraphs;
+const $ = (id) => document.getElementById(id);
+const number = (n) => n.toLocaleString('en-US');
+const escape = (s) => s.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
+const plural = (n, word) => `${number(n)} ${word}${n === 1 ? '' : 's'}`;
+
+// 0 unchanged, 1 inserted whole, 2 deleted whole, 3 reworded.
+const kinds = paragraphs.map(([, , runs]) => {
+  if (typeof runs === 'string') return 0;
+  let ops = 0;
+  for (let i = 0; i < runs.length; i += 2) ops |= 1 << runs[i];
+  return ops === 2 ? 1 : ops === 4 ? 2 : 3;
+});
+const hasInsert = (i) => kinds[i] === 1 || (kinds[i] === 3 && paragraphs[i][2].some((op, at) => at % 2 === 0 && op === 1));
+const hasDelete = (i) => kinds[i] === 2 || (kinds[i] === 3 && paragraphs[i][2].some((op, at) => at % 2 === 0 && op === 2));
+
+// A section runs from one heading to the next.
+const sections = [];
+paragraphs.forEach(([heading], i) => {
+  if (heading || !sections.length) sections.push({ start: i, level: heading, plus: 0, minus: 0 });
+  const section = sections.at(-1);
+  section.end = i + 1;
+  if (hasInsert(i)) section.plus++;
+  if (hasDelete(i)) section.minus++;
+});
+
+// In "changes only", a changed provision keeps the provisions it hangs from.
+const context = new Uint8Array(paragraphs.length);
+for (const { start, end } of sections) {
+  for (let i = start; i < end; i++) {
+    if (!kinds[i]) continue;
+    let depth = paragraphs[i][1];
+    for (let up = i - 1; up > start && depth > 0; up--) {
+      if (paragraphs[up][1] < depth && kinds[up] !== 2) { context[up] = 1; depth = paragraphs[up][1]; }
+    }
+  }
+}
+
+function runsHtml(runs, lead) {
+  if (typeof runs === 'string') return lead(escape(runs));
+  let html = '';
+  for (let i = 0; i < runs.length; i += 2) {
+    const text = i === 0 && runs[0] === 0 ? lead(escape(runs[1])) : escape(runs[i + 1]);
+    html += runs[i] === 0 ? text : runs[i] === 1 ? `<ins>${text}</ins>` : `<del>${text}</del>`;
+  }
+  return html;
+}
+// "(a) In general.—" is set as bills print it, with the caption in small caps.
+const caption = (text) => text.replace(/^(“?(?:\([0-9A-Za-z]+\)|§ [0-9A-Za-z.–-]+) )([A-Z][^—“”]{1,90}\.—)/, '$1<span class="hd">$2</span>');
+const plain = (text) => text;
+
+function sectionHtml(section, n) {
+  let html = `<section class="sec${section.plus + section.minus ? '' : ' clean'}" id="s${n}">`;
+  let gap = 0;
+  const closeGap = () => { if (gap) { html += '</div>'; gap = 0; } };
+  for (let i = section.start; i < section.end; i++) {
+    const [heading, depth, runs] = paragraphs[i];
+    if (heading) {
+      html += `<h2 class="h h${Math.min(heading, 4)} k${kinds[i]}" id="p${i}">${runsHtml(runs, plain)}</h2>`;
+      continue;
+    }
+    const quiet = !kinds[i] && !context[i];
+    if (!quiet) closeGap();
+    else if (!gap++) {
+      let length = 1;
+      while (i + length < section.end && !kinds[i + length] && !context[i + length]) length++;
+      html += `<div class="gap d${Math.min(depth, 7)}"><button type="button">${plural(length, 'unchanged paragraph')}</button>`;
+    }
+    html += `<p class="p d${Math.min(depth, 7)} k${kinds[i]}" id="p${i}">${runsHtml(runs, caption)}</p>`;
+  }
+  closeGap();
+  return html + '</section>';
+}
+$('doc').innerHTML = sections.map(sectionHtml).join('');
+
+// A change is a run of changed paragraphs with nothing unchanged between them.
+const changes = [];
+kinds.forEach((kind, i) => { if (kind && !kinds[i - 1]) changes.push(i); });
+
+const count = (kind) => kinds.filter((k) => k === kind).length;
+const milliseconds = data.micros / 1000;
+const megabytes = ((data.old.bytes + data.new.bytes) / 1e6).toFixed(1);
+document.title = `Redline: ${data.title}`;
+$('bar-title').textContent = data.title;
+$('summary').innerHTML = `
+  <p class="eyebrow">Redline of two versions</p>
+  <h1>${escape(data.title)}</h1>
+  <div class="versions">
+    <div class="version"><b>Before</b>${escape(data.old.label)}<br><small>${number(data.old.bytes)} bytes</small></div>
+    <div class="arrow">&rarr;</div>
+    <div class="version"><b>After</b>${escape(data.new.label)}<br><small>${number(data.new.bytes)} bytes</small></div>
+  </div>
+  <dl class="ledger">
+    <div><dt>Compared in</dt><dd>${milliseconds < 10 ? milliseconds.toFixed(1) : Math.round(milliseconds)} ms</dd>
+      <small>${megabytes} MB of text in ${plural(paragraphs.length, 'paragraph')}</small></div>
+    <div><dt>Inserted</dt><dd class="ins">${plural(data.inserted.words, 'word')}</dd>
+      <small>in ${plural(data.inserted.edits, 'place')}, ${plural(count(1), 'whole paragraph')}</small></div>
+    <div><dt>Deleted</dt><dd class="del">${plural(data.deleted.words, 'word')}</dd>
+      <small>in ${plural(data.deleted.edits, 'place')}, ${plural(count(2), 'whole paragraph')}</small></div>
+    <div><dt>Left as it was</dt><dd>${Math.floor((100 * count(0)) / Math.max(paragraphs.length, 1))}%</dd>
+      <small>${number(count(0))} of ${plural(paragraphs.length, 'paragraph')}</small></div>
+  </dl>
+  <p class="legend"><ins>Inserted text</ins> is blue and underlined, <del>deleted text</del> is red and struck through, and a bar in the margin
+    marks every paragraph that changed. The strip on the right is the whole document: deletions to the left of its centre line, insertions to the right.</p>`;
+
+// Outline: a heading carries the changes of everything filed under it.
+const headed = sections.map((section, n) => ({ ...section, n })).filter((section) => section.level);
+headed.forEach((entry, at) => {
+  for (let below = at + 1; below < headed.length && headed[below].level > entry.level; below++) {
+    entry.plus += sections[headed[below].n].plus;
+    entry.minus += sections[headed[below].n].minus;
+  }
+});
+const headingText = (i) => {
+  const runs = paragraphs[i][2];
+  if (typeof runs === 'string') return runs;
+  const side = kinds[i] === 2 ? 2 : 1;
+  return runs.filter((_, at) => at % 2 && (runs[at - 1] === 0 || runs[at - 1] === side)).join('');
+};
+$('toc').innerHTML = headed.map((entry) => {
+  const state = kinds[entry.start] === 1 ? ' new' : kinds[entry.start] === 2 ? ' gone' : '';
+  const name = escape(headingText(entry.start));
+  const tally = (entry.plus ? `<span class="plus">+${entry.plus}</span>` : '') + (entry.minus ? `<span class="minus">&minus;${entry.minus}</span>` : '');
+  const title = `${name}: ${plural(entry.plus, 'paragraph')} with insertions, ${entry.minus} with deletions`;
+  return `<li class="l${Math.min(entry.level, 4)}${state}" data-n="${entry.n}"><a href="#s${entry.n}" title="${title.replace(/"/g, '&quot;')}"><span class="name">${name}</span><span class="tally">${tally}</span></a></li>`;
+}).join('');
+const touched = headed.filter((entry) => entry.plus + entry.minus).length;
+$('outline-count').textContent = `${plural(headed.length, 'heading')}, ${number(touched)} with changes`;
+const tocItems = new Map([...$('toc').children].map((item) => [Number(item.dataset.n), item]));
+
+$('find').addEventListener('input', (event) => {
+  const query = event.target.value.trim().toLowerCase();
+  for (const item of $('toc').children) item.hidden = !!query && !item.textContent.toLowerCase().includes(query);
+});
+$('toc').addEventListener('click', () => $('outline').classList.remove('open'));
+$('menu').addEventListener('click', () => $('outline').classList.toggle('open'));
+
+// Where things are on the page, measured once per layout.
+const map = $('map');
+const canvas = map.querySelector('canvas');
+const frame = map.querySelector('.window');
+let sectionTops = [];
+let changeTops = [];
+let marks = [];
+let pageHeight = 1;
+
+function measure() {
+  const scroll = window.scrollY;
+  const top = (element) => element.getBoundingClientRect().top + scroll;
+  pageHeight = document.documentElement.scrollHeight;
+  sectionTops = sections.map((_, n) => top($('s' + n)));
+  changeTops = changes.map((i) => top($('p' + i)));
+  marks = [];
+  kinds.forEach((kind, i) => {
+    if (!kind) return;
+    const box = $('p' + i).getBoundingClientRect();
+    if (box.height) marks.push([box.top + scroll, box.height, hasDelete(i), hasInsert(i)]);
+  });
+  drawMap();
+  onScroll();
+}
+
+function drawMap() {
+  const style = getComputedStyle(document.documentElement);
+  const ratio = window.devicePixelRatio || 1;
+  const width = map.clientWidth;
+  const height = map.clientHeight;
+  canvas.width = width * ratio;
+  canvas.height = height * ratio;
+  const pen = canvas.getContext('2d');
+  pen.scale(ratio, ratio);
+  const scale = height / pageHeight;
+  pen.fillStyle = style.getPropertyValue('--rule');
+  sections.forEach((section, n) => { if (section.level === 1) pen.fillRect(0, sectionTops[n] * scale, width, 1); });
+  // How much of each row of the map is deleted text (drawn to the left of
+  // the centre line) and inserted text (to the right).
+  const rows = Math.max(1, Math.round(height));
+  const deleted = new Float32Array(rows);
+  const inserted = new Float32Array(rows);
+  for (const [top, tall, hasDeleted, hasInserted] of marks) {
+    const from = top * scale;
+    const to = (top + tall) * scale;
+    for (let row = Math.floor(from); row < Math.min(rows, Math.ceil(to)); row++) {
+      const share = Math.min(to, row + 1) - Math.max(from, row);
+      if (hasDeleted) deleted[row] += share;
+      if (hasInserted) inserted[row] += share;
+    }
+  }
+  const centre = Math.round(width / 2);
+  const reach = centre - 5;
+  const bar = (share) => Math.max(2, Math.sqrt(Math.min(share, 1)) * reach);
+  for (let row = 0; row < rows; row++) {
+    if (deleted[row]) { pen.fillStyle = style.getPropertyValue('--del'); pen.fillRect(centre - bar(deleted[row]), row, bar(deleted[row]), 1); }
+    if (inserted[row]) { pen.fillStyle = style.getPropertyValue('--ins'); pen.fillRect(centre, row, bar(inserted[row]), 1); }
+  }
+}
+
+const lastAtOrBefore = (tops, y) => {
+  let low = -1;
+  let high = tops.length - 1;
+  while (low < high) {
+    const middle = (low + high + 1) >> 1;
+    if (tops[middle] <= y) low = middle; else high = middle - 1;
+  }
+  return low;
+};
+const barHeight = () => document.querySelector('.bar').offsetHeight;
+let active = null;
+let ticking = false;
+
+function onScroll() {
+  ticking = false;
+  const scale = map.clientHeight / pageHeight;
+  frame.style.top = `${window.scrollY * scale}px`;
+  frame.style.height = `${window.innerHeight * scale}px`;
+
+  const line = window.scrollY + barHeight() + 28;
+  let n = lastAtOrBefore(sectionTops, line);
+  while (n > 0 && !sections[n].level) n--;
+  const item = tocItems.get(n);
+  if (item !== active) {
+    active?.classList.remove('on');
+    item?.classList.add('on');
+    item?.scrollIntoView({ block: 'nearest' });
+    active = item;
+  }
+  const at = lastAtOrBefore(changeTops, line);
+  $('position').textContent = at < 0 ? plural(changes.length, 'change') : `Change ${number(at + 1)} of ${number(changes.length)}`;
+}
+window.addEventListener('scroll', () => { if (!ticking) { ticking = true; requestAnimationFrame(onScroll); } }, { passive: true });
+
+function step(direction) {
+  const line = window.scrollY + barHeight() + 28;
+  const at = lastAtOrBefore(changeTops, direction > 0 ? line : line - 2);
+  const target = direction > 0 ? at + 1 : changeTops[at] < line - 2 ? at : at - 1;
+  if (target < 0 || target >= changes.length) return;
+  window.scrollTo({ top: changeTops[target] - barHeight() - 24 });
+  for (let i = changes[target]; kinds[i]; i++) {
+    const element = $('p' + i);
+    element.classList.remove('flash');
+    void element.offsetWidth;
+    element.classList.add('flash');
+  }
+}
+$('next').addEventListener('click', () => step(1));
+$('prev').addEventListener('click', () => step(-1));
+
+function setView(view) {
+  document.body.classList.remove('view-redline', 'view-before', 'view-after');
+  document.body.classList.add('view-' + view);
+  for (const button of document.querySelectorAll('.seg button')) button.setAttribute('aria-pressed', button.dataset.view === view);
+  relayout();
+}
+// Keep the reader on the paragraph they were reading when the layout changes.
+function relayout() {
+  const line = barHeight() + 28;
+  const anchor = [...document.querySelectorAll('.h, .p')].find((element) => element.getBoundingClientRect().bottom > line);
+  const before = anchor?.getBoundingClientRect().top;
+  measure();
+  if (anchor && anchor.getBoundingClientRect().height) window.scrollBy(0, anchor.getBoundingClientRect().top - before);
+}
+document.querySelector('.seg').addEventListener('click', (event) => { if (event.target.dataset.view) setView(event.target.dataset.view); });
+$('only').addEventListener('change', (event) => {
+  document.body.classList.toggle('only', event.target.checked);
+  measure();
+  window.scrollTo({ top: Math.min(window.scrollY, document.documentElement.scrollHeight) });
+});
+$('doc').addEventListener('click', (event) => {
+  const gap = event.target.closest('.gap > button')?.parentElement;
+  if (gap) { gap.classList.add('open'); measure(); }
+});
+
+const scrollToMap = (event) => {
+  const y = (event.clientY - map.getBoundingClientRect().top) / map.clientHeight;
+  window.scrollTo({ top: y * pageHeight - window.innerHeight / 2 });
+};
+map.addEventListener('pointerdown', (event) => { map.setPointerCapture(event.pointerId); scrollToMap(event); });
+map.addEventListener('pointermove', (event) => { if (event.buttons) scrollToMap(event); });
+
+document.addEventListener('keydown', (event) => {
+  if (event.target.matches('input[type="search"]') || event.metaKey || event.ctrlKey || event.altKey) return;
+  if (event.key === 'j' || event.key === 'n') step(1);
+  else if (event.key === 'k' || event.key === 'p') step(-1);
+  else if (event.key === 'c') $('only').click();
+  else if ('123'.includes(event.key)) setView(['redline', 'before', 'after'][event.key - 1]);
+});
+
+let resizing;
+window.addEventListener('resize', () => { clearTimeout(resizing); resizing = setTimeout(measure, 120); });
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', drawMap);
+document.body.classList.add('view-redline');
+measure();
+</script>
+</body>
+</html>
